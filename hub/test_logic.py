@@ -486,6 +486,21 @@ hub.set_character("bip")
 check("asked again meanwhile: nearly there", voice.said[-1] == "Nearly there, one moment.")
 board.status, hub.arriving = status, None
 hub.wear("raoul")
+class Cable(H.UsbLink):
+    def __init__(self):
+        self.name = "cable"
+
+
+waits, link = [], getattr(board, "link", None)
+board.link, board.caught_up = Cable(), lambda: waits.append(1)
+board.status, hub.sent_look, board.sent[:] = "raoul 3 up=5 char=0", (None, 0.0), []
+hub.wear("bip")
+hub.dress()
+time.sleep(1.5)
+check("over a cable, each block of a look waits for the board", waits and len(waits) == len([1 for k, _ in board.sent if k == "C"]))
+board.link = link
+del board.caught_up
+hub.wear("raoul")
 check("heard again", not hub.heard_again("run the tests") and hub.heard_again("Run the tests."))
 
 print("FAILED:" if failures else "all passed", failures or "")

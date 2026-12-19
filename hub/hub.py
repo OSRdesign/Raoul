@@ -219,6 +219,16 @@ class Board:
             else:
                 self.shots.put(data)
 
+    def caught_up(self, timeout=10):
+        """Wait until the board has dealt with everything sent so far: it answers in order."""
+        while not self.hello.empty():
+            self.hello.get_nowait()
+        self.send("?")
+        try:
+            self.hello.get(timeout=timeout)
+        except queue.Empty:
+            raise RuntimeError("the board stopped answering")
+
     def send(self, kind, data=b""):
         with self.lock:
             if self.link is None:
@@ -1036,6 +1046,8 @@ class Hub:
                         self.show_for(90, "think", characters.name_of(key, self.voice.lang), "getting ready...")
                     for off in range(0, max(len(data), 1), 4096):
                         self.board.send("C", struct.pack("<II", off, len(data)) + data[off:off + 4096])
+                        if isinstance(getattr(self.board, "link", None), UsbLink):
+                            self.board.caught_up()  # a cable does not make us wait: what it cannot keep is lost
                     print(f"look sent: {key}, {len(data) // 1024} KB", flush=True)
             except RuntimeError as e:
                 print("the look did not get through:", e, flush=True)
