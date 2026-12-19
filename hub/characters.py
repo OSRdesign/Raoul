@@ -1,8 +1,10 @@
 """Who can be on the screen: how each one sounds, answers and reacts. The drawings are firmware/assets/characters.py.
 
 `wake` is what the speech model may write for the name; "Raoul" always works as well.
-`pitch` and `slow` shape the voice (higher pitch = smaller creature, slow > 1 = slower speech), `pace` the animation
-(percent of Raoul's frame time). Lines are (English, French).
+`voices` are Piper voices, (name, speaker or None). `pitch` and `slow` shape them (higher pitch = smaller creature,
+slow > 1 = slower speech; `pitch_fr` when the French voice needs another), `lively` is how much the tone moves, `effect` a sound of its own (expression.py), `exclaim`
+the way a sentence ending in "!" is said, `habit` a (moment, share of the answers) that comes before speaking.
+`pace` is the animation (percent of Raoul's frame time). Lines are (English, French) and may carry expression marks.
 """
 import pathlib
 import re
@@ -15,26 +17,38 @@ NO_CONFETTI = 1
 
 CAST = {
     "raoul": {"name": "Raoul", "about": "cheerful helper", "wake": "", "pitch": 1.45, "slow": 1.0, "pace": 100,
+              "voices": {"en": ("en_US-ryan-medium", None), "fr": ("fr_FR-upmc-medium", "pierre")}, "exclaim": "excited",
+              "marks": "[excited] for good news, [whisper] for a secret",
               "manner": "cheerful and warm, short answers, now and then a small joke"},
-    "bip": {"name": "Bip", "about": "a small robot, precise and dry", "wake": "bip|beep|bib", "pitch": 1.2, "slow": 0.9,
+    "bip": {"name": "Bip", "about": "a small robot, precise and dry", "wake": "bip|beep|bib", "pitch": 1.12, "slow": 0.9,
+            "voices": {"en": ("en_US-hfc_male-medium", None), "fr": ("fr_FR-upmc-medium", "pierre")}, "lively": 0.15,
+            "effect": "robot", "marks": "[pause] before a figure, never any emotion",
             "pace": 70, "manner": "a precise, dry little robot: the fact first, exact numbers, no small talk"},
-    "hulotte": {"name": "Hulotte", "about": "an owl, calm and wise", "wake": "hulotte|ulotte|hulot|hulote", "pitch": 1.1,
-                "slow": 1.2, "pace": 160,
+    "hulotte": {"name": "Hulotte", "about": "an owl, calm and wise", "wake": "hulotte|ulotte|hulot|hulote", "pitch": 0.97,
+                "slow": 1.25, "pace": 160, "voices": {"en": ("en_GB-cori-medium", None), "fr": ("fr_FR-siwis-medium", None)},
+                "lively": 0.6, "effect": "breathy", "marks": "[pause] to let a thought land, [soft] for reassurance, [whisper] for a secret",
                 "manner": "a calm, patient owl: gentle, explains why in a few words, may ask a question back"},
-    "grognon": {"name": "Grognon", "about": "a sarcastic cat", "wake": "grognon|grognons|gronion|grognion", "pitch": 0.95,
-                "slow": 1.1, "pace": 135, "flags": NO_CONFETTI,
+    "grognon": {"name": "Grognon", "about": "a sarcastic cat", "wake": "grognon|grognons|gronion|grognion", "pitch": 1.38, "pitch_fr": 1.15,
+                "slow": 1.12, "pace": 135, "flags": NO_CONFETTI,
+                "voices": {"en": ("en_GB-alan-medium", None), "fr": ("fr_FR-tom-medium", None)},
+                "lively": 0.5, "effect": "gravel", "habit": ("sigh", 0.4),
+                "marks": "[sigh] when put upon, [slow] for heavy sarcasm, [whisper] for a muttered aside",
                 "manner": "a grumpy, sarcastic cat: dry and grudging in tone, but the help is real and complete",
-                "again": ("Again? Fine.", "Encore ? Bon.")},
+                "again": ("[sigh] Again? Fine.", "[sigh] Encore ? Bon.")},
     "pik": {"name": "Sergent Pik", "about": "a drill coach", "wake": "sergent pik|sergent pic|sergent|sergeant|pik|pic",
-            "pitch": 1.05, "slow": 0.85, "pace": 75,
+            "pitch": 1.0, "slow": 0.82, "pace": 75, "voices": {"en": ("en_US-joe-medium", None), "fr": ("fr_FR-tom-medium", None)},
+            "lively": 1.3, "effect": "bark", "exclaim": "shout",
+            "marks": "[shout] for orders, [whisper] for a rare tender moment",
             "manner": "Sergent Pik, a drill coach cactus: short energetic orders, always pushes to the next step",
-            "late": ("Too slow, recruit! It is waiting at the keyboard.",
-                     "Trop lent, recrue ! Ça attend au clavier.")},
-    "fantine": {"name": "Fantine", "about": "a ghost and a drama queen", "wake": "fantine|fantin|fantines", "pitch": 1.35,
-                "slow": 1.1, "pace": 90,
+            "late": ("[shout] Too slow, recruit! [/shout] It is waiting at the keyboard.",
+                     "[shout] Trop lent, recrue ! [/shout] Ça attend au clavier.")},
+    "fantine": {"name": "Fantine", "about": "a ghost and a drama queen", "wake": "fantine|fantin|fantines", "pitch": 1.1,
+                "slow": 1.08, "pace": 90, "voices": {"en": ("en_US-lessac-medium", None), "fr": ("fr_FR-upmc-medium", "jessica")},
+                "lively": 1.1, "effect": "ghost", "exclaim": "excited",
+                "marks": "[gasp] at any surprise, [whisper] for drama, [excited] for triumph, [pause] before the reveal",
                 "manner": "a theatrical ghost and drama queen: one dramatic flourish, then the facts, accurately",
-                "done": ("Ta-da! A triumph.", "Ta-da ! Un triomphe."),
-                "oops": ("Oh, tragedy!", "Oh, quelle tragédie !")},
+                "done": ("Ta-da! [whisper] A triumph.", "Ta-da ! [whisper] Un triomphe."),
+                "oops": ("[gasp] Oh, tragedy!", "[gasp] Oh, quelle tragédie !")},
 }
 STYLE_RULE = "Style only: never insult the user, never change the facts, and stay short."
 
@@ -63,8 +77,13 @@ def asked_for(text):
     return None
 
 
+MARK_RULE = ("Your words are read aloud: you may shape them with marks, a few at most: [whisper], [shout], [excited], "
+             "[soft], [slow], [fast] last until [/whisper] and so on or the end of the sentence; [sigh], [gasp], [pause] "
+             "are moments. Put them at the start of a sentence.")
+
+
 def manner(key):
-    return f"{CAST[key]['manner']}. {STYLE_RULE}"
+    return f"{CAST[key]['manner']}. {STYLE_RULE} {MARK_RULE} Yours: {CAST[key]['marks']}."
 
 
 def package(key):

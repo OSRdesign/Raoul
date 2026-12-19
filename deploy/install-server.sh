@@ -35,7 +35,7 @@ else
   .venv/bin/python -m pip install --quiet -r requirements.txt
 fi
 echo "[2/4] voices"
-for v in en_US-ryan-medium fr_FR-upmc-medium; do
+for v in en_US-ryan-medium fr_FR-upmc-medium en_US-hfc_male-medium en_GB-cori-medium fr_FR-siwis-medium en_GB-alan-medium en_US-joe-medium fr_FR-tom-medium en_US-lessac-medium; do
   [ -f "voices/$v.onnx" ] || .venv/bin/python -m piper.download_voices --download-dir voices "$v"
 done
 echo "[3/4] speech model (the services then run offline)"

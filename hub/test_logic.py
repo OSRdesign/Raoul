@@ -388,7 +388,7 @@ hub.reacted = {}
 voice.said.clear()
 hub.react("oops", wait=True)
 hub.react("oops", wait=True)
-check("a remark, once", voice.said == ["Oh, tragedy!"])
+check("a remark, once", voice.said == ["[gasp] Oh, tragedy!"])
 hub.wear("raoul")
 voice.said.clear()
 hub.react("oops", wait=True)
@@ -413,6 +413,32 @@ hub.say("one two three four five six seven eight nine ten eleven twelve thirteen
 titles = {d.decode().split("\t")[1] for k, d in board.sent if k == "F" and d.startswith(b"speak")}
 check("every subtitle page keeps the name", titles == {"Bip"})
 hub.wear("raoul")
+import expression as X
+check("marks are not shown", X.strip("[sigh] Again? [whisper] Fine. [/whisper] Go.") == "Again? Fine. Go.")
+check("a plan: moments and styles", [(k, s) for k, _, s in X.plan("[gasp] Oh no! [whisper] It is gone. [/whisper] Right.", "excited")]
+      == [("gasp", ""), ("say", "excited"), ("say", "whisper"), ("say", "")])
+check("a mark left open stops with the text", [s for _, _, s in X.plan("[shout] Go. Now.")] == ["shout"])
+check("other brackets are left alone", X.strip("read [chapter 2]") == "read [chapter 2]")
+tone = (0.5 * np.sin(2 * np.pi * 220 * np.arange(16000) / 16000)).astype(np.float32)
+for name, effect in list(X.EFFECTS.items()) + [("whisper", X.whisper)]:
+    y = effect(tone)
+    check(f"effect {name}: sound of the same length or a short tail", y.dtype == np.float32 and np.isfinite(y).all()
+          and len(tone) <= len(y) <= len(tone) + 8000 and 0.02 < np.sqrt(np.mean(y * y)) < 1)
+    check(f"effect {name}: copes with a tiny sound", np.isfinite(effect(np.zeros(100, np.float32))).all())
+for name in X.MOMENTS:
+    check(f"moment {name}", 0 < len(X.moment(name)) <= 16000 and np.abs(X.moment(name)).max() <= 0.3)
+voice.said.clear()
+board.sent.clear()
+hub.say("[sigh] Hello [whisper] there.", "en", follow=False)
+shown = " ".join(d.decode().split("\t")[2] for k, d in board.sent if k == "F" and d.startswith(b"speak"))
+check("said with its marks, shown without", voice.said == ["[sigh] Hello [whisper] there."] and "[" not in shown and "Hello there." in shown)
+who = characters.CAST
+check("Grognon: a pitch of his own in French", who["grognon"]["pitch_fr"] != who["grognon"]["pitch"])
+wanted = {name for c in who.values() for name, _ in c["voices"].values()}
+for path in ("../scripts/raoul.py", "../deploy/install-server.sh"):
+    listed = pathlib.Path(__file__).parent / path
+    if listed.exists():  # not beside an installed hub
+        check(f"every voice is installed by {listed.name}", all(n in listed.read_text(encoding="utf-8") for n in wanted))
 check("heard again", not hub.heard_again("run the tests") and hub.heard_again("Run the tests."))
 
 print("FAILED:" if failures else "all passed", failures or "")

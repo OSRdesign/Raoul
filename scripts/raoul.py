@@ -22,7 +22,8 @@ HOME = pathlib.Path(os.environ.get("RAOUL_HOME") or pathlib.Path.home() / ".raou
 HUB = HOME / "hub"
 PYTHON = HUB / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 CONFIG = pathlib.Path(os.environ.get("CLAUDE_CONFIG_DIR") or pathlib.Path.home() / ".claude")
-VOICES = ("en_US-ryan-medium", "fr_FR-upmc-medium")
+VOICES = ("en_US-ryan-medium", "fr_FR-upmc-medium", "en_US-hfc_male-medium", "en_GB-cori-medium", "fr_FR-siwis-medium",
+          "en_GB-alan-medium", "en_US-joe-medium", "fr_FR-tom-medium", "en_US-lessac-medium")  # the last seven are the other characters'
 BOARDS = {"lafvin": ("esp32s3", {(0x303A, 0x1001)}), "core2": ("esp32", {(0x1A86, 0x55D4), (0x10C4, 0xEA60)})}
 RULES = [f"mcp__plugin_raoul_raoul__{t}" for t in ("say", "show", "listen", "ask")]  # the camera still asks
 

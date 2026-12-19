@@ -61,7 +61,11 @@ Unofficial hobby project, not made or endorsed by Anthropic.
 | Sergent Pik | a drill coach | whistle and red flash when he needs you, nags if you keep him waiting |
 | Fantine | a ghost and drama queen | faints on failure, takes a bow on success |
 
-Also "deviens Hulotte", or `/raoul:setup character`. The board changes in 30 to 45 seconds, keeps the look after a
+Also "deviens Hulotte", or `/raoul:setup character`. Each has a voice of its own in English and French, and ways of speaking: whispers, shouts, sighs, gasps. Claude marks
+them in the text (`[whisper]`, `[sigh]`...), the screen never shows the marks, and the sounds are made in
+`hub/expression.py`.
+
+The board changes in 30 to 45 seconds, keeps the look after a
 restart, and needs no flashing. "Raoul" always wakes whoever is there; each also answers to their own name. The permission
 screen stays calm for all of them. Drawings: `firmware/assets/characters.py`; voice, manner and lines:
 `hub/characters.py`.

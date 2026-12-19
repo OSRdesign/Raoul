@@ -13,6 +13,7 @@ from io import BytesIO
 import numpy as np
 
 import characters
+import expression
 import serial
 import serial.tools.list_ports
 from PIL import Image
@@ -378,8 +379,8 @@ class Voice:
         else:
             self.stt = WhisperModel(os.environ.get("RAOUL_MODEL", "base"), device="cpu", compute_type="int8",
                                     cpu_threads=8)
-        self.tts = {lang: PiperVoice.load(HERE / "voices" / f"{name}.onnx")
-                    for lang, name in (("en", "en_US-ryan-medium"), ("fr", "fr_FR-upmc-medium"))}
+        self.load_voice = lambda name: PiperVoice.load(HERE / "voices" / f"{name}.onnx")
+        self.loaded = {}  # name -> voice: only Raoul's and those of whoever is worn
         self.make_config = SynthesisConfig
         self.wear("raoul")
         self.lang = os.environ.get("RAOUL_LANG", "fr")  # what he listens for; switched by voice
@@ -405,21 +406,46 @@ class Voice:
         return " ".join(s.text.strip() for s in segs if s.no_speech_prob < 0.6).strip()
 
     def wear(self, key):
-        """Small creatures speak higher: said slower by `pitch`, then played that much faster."""
-        who = characters.CAST[key]
-        pitch = {"en": who["pitch"], "fr": who["pitch"]}
-        config = {lang: self.make_config(length_scale=who["pitch"] * who["slow"]) for lang in pitch}
-        config["fr"].speaker_id = self.tts["fr"].config.speaker_id_map["pierre"]
-        config["en"].length_scale *= 1.3  # English is spoken more slowly
-        self.pitch, self.config = pitch, config
+        self.who = characters.CAST[key]
+        keep = {name for who in (self.who, characters.CAST["raoul"]) for name, _ in who["voices"].values()}
+        self.loaded = {name: voice for name, voice in self.loaded.items() if name in keep}
+
+    def voice_for(self, lang):
+        """(piper voice, speaker id): Raoul's own when the character's has not been downloaded."""
+        name, speaker = self.who["voices"][lang]
+        if not (HERE / "voices" / f"{name}.onnx").exists():
+            name, speaker = characters.CAST["raoul"]["voices"][lang]
+        voice = self.loaded.get(name) or self.loaded.setdefault(name, self.load_voice(name))
+        return voice, voice.config.speaker_id_map[speaker] if speaker else None
+
+    def words(self, text, lang, style):
+        voice, speaker = self.voice_for(lang)
+        pitch, slow, gain = expression.STYLES[style]
+        pitch *= self.who.get(f"pitch_{lang}", self.who["pitch"])
+        length = pitch * slow * self.who["slow"] * (1.3 if lang == "en" else 1.0)  # English is spoken more slowly
+        lively = self.who.get("lively", 1.0)
+        config = self.make_config(length_scale=length, speaker_id=speaker, noise_scale=0.667 * lively,
+                                  noise_w_scale=0.8 * lively)
+        chunks = list(voice.synthesize(text, config))
+        pcm = np.concatenate([np.frombuffer(c.audio_int16_bytes, np.int16) for c in chunks]).astype(np.float32) / 32768
+        src = chunks[0].sample_rate * pitch  # said slower by `pitch`, then played that much faster
+        out = expression.resample(pcm, src)
+        return (expression.whisper(out) if style == "whisper" else out) * gain
 
     def synth(self, text, lang=None):
-        lang = lang if lang in self.tts else language_of(text, self.lang)
-        chunks = list(self.tts[lang].synthesize(text, self.config.get(lang)))
-        pcm = np.concatenate([np.frombuffer(c.audio_int16_bytes, np.int16) for c in chunks])
-        src = chunks[0].sample_rate * self.pitch.get(lang, 1.0)
-        t = np.arange(int(len(pcm) * RATE / src)) * src / RATE
-        return np.interp(t, np.arange(len(pcm)), pcm).astype(np.int16).tobytes()
+        lang = lang if lang in ("en", "fr") else language_of(expression.strip(text), self.lang)
+        plan = expression.plan(text, self.who.get("exclaim", ""))
+        habit = self.who.get("habit")
+        if habit and plan and plan[0][0] == "say" and random.random() < habit[1]:
+            plan.insert(0, (habit[0], "", ""))
+        parts = [self.words(said, lang, style) if kind == "say" else expression.moment(kind) for kind, said, style in plan]
+        out = np.concatenate(parts or [np.zeros(160, np.float32)])
+        if self.who.get("effect"):
+            out = expression.EFFECTS[self.who["effect"]](out)
+        out = out * 0.8  # room for a shout to be louder; what still overshoots is rounded off, not cut
+        over = np.abs(out) > 0.8
+        out[over] = np.sign(out[over]) * (0.8 + 0.2 * np.tanh((np.abs(out[over]) - 0.8) / 0.2))
+        return (np.clip(out, -1, 1) * 32767).astype(np.int16).tobytes()
 
 
 class Hub:
@@ -833,7 +859,7 @@ class Hub:
             return
         pcm = self.voice.synth(text, lang)
         seconds = len(pcm) / (2 * RATE)
-        words = textwrap.wrap(screen_text(text), 26)
+        words = textwrap.wrap(screen_text(expression.strip(text)), 26)
         chunks = ["\n".join(words[i:i + 2]) for i in range(0, len(words), 2)] or [""]
         total, at, pages = sum(map(len, chunks)) or 1, 0.0, []
         for c in chunks:  # subtitle pages follow the voice
