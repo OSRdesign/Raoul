@@ -1,14 +1,38 @@
-# Raoul
+# Raoul: a voice assistant and desk companion for Claude Code
 
-A small desk companion for Claude Code: ears, mouth, face and (on one board) an eye. Talk to your sessions, hear them
-answer, see what they are doing, approve a command from across the desk. With an always-on machine he also becomes
-a household assistant with Home Assistant, timers and alerts.
+**Ears, a voice and a face for your Claude Code sessions, on a small ESP32 board.** Talk to a session, hear it answer,
+watch what it is doing and approve a command from across the desk.
 
-Unofficial hobby project, not made or endorsed by Anthropic.
+![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-d97757)
+![ESP32-S3 and M5Stack Core2](https://img.shields.io/badge/ESP32--S3%20%7C%20M5Stack%20Core2-supported-2b7489)
+![Home Assistant](https://img.shields.io/badge/Home%20Assistant-optional-41bdf5)
+![Licence: MIT + Commons Clause](https://img.shields.io/badge/licence-MIT%20%2B%20Commons%20Clause-lightgrey)
 
-## Install
-You need a LAFVIN ESP32-S3 1.69" board (optionally an M5Stack Core2), a Windows PC with Claude Code and Python 3, and
-for the always-on features a Linux machine reachable by ssh. In Claude Code:
+![Raoul on a LAFVIN ESP32-S3 board and on an M5Stack Core2](docs/img/hero.png)
+
+## What he does
+
+* **Voice chat with Claude Code**: say "Raoul, ..." and the session answers aloud. French or English.
+* **Live status**: the face shows thinking, coding, running a command, or waiting for you.
+* **Approvals from the desk**: a double-press or a touch on *Allow*, only when the whole command is on screen.
+* **Eyes** (LAFVIN board with camera): "what do you see?" takes a photo, after you agree.
+* **Home assistant** (optional, always-on machine): Home Assistant values, timers, alerts, memory, intercom between boards.
+* **No toolchain to install**: ready-made firmware, set up from inside Claude Code.
+
+![Raoul's screens](docs/img/screens.png)
+
+<sub>Device bodies are illustrations. The screens are captures from the boards, with demo text; the Core2 Allow/Deny
+screen and some labels are redrawn.</sub>
+
+## Quick start
+
+| You need | |
+|---|---|
+| Board | LAFVIN ESP32-S3 1.69" (camera, speaker) and/or M5Stack Core2 (touch) |
+| Computer | Windows PC with Claude Code and Python 3 |
+| Optional | a Linux machine reachable by ssh, for the always-on features |
+
+In Claude Code:
 
     /plugin marketplace add OSRdesign/Raoul
     /plugin install raoul@raoul
@@ -20,6 +44,8 @@ choose, sets up Wi-Fi, the server and Home Assistant. Passwords and tokens are t
 chat. A board can also be flashed from the browser with `web/index.html` (GitHub Pages). Full manual: `docs/manual.html`.
 
 `/raoul:talk` talks with the current session (**the microphone is on until `/raoul:off`**).
+
+Unofficial hobby project, not made or endorsed by Anthropic.
 
 ## Using him
 

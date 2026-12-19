@@ -50,7 +50,7 @@ def mono():
     bitmap, glyphs = [], ["{0, 0, 0, 0, 0, 0}"]
     for code in range(32, 127):
         img = Image.new("L", (8, 8))
-        ImageDraw.Draw(img).text((0, 7), chr(code), font=face, fill=255, anchor="ls")
+        ImageDraw.Draw(img).text((0, 8), chr(code), font=face, fill=255, anchor="ls")
         bits = ["1" if p > 127 else "0" for p in img.resize((8, 16), Image.NEAREST).tobytes()]
         glyphs.append(f"{{{len(bitmap)}, 128, 8, 16, 0, -2}}")
         bitmap += [int("".join(bits[i:i + 8]), 2) for i in range(0, 128, 8)]
