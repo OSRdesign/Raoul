@@ -360,7 +360,7 @@ for key in characters.CAST:
 check("Raoul is the built-in one", characters.package("raoul") is None and characters.board_id("raoul") == "0")
 board.status = "raoul 3 up=5 char=0"
 voice.said.clear()
-check("become Bip: said and saved", hub.local_command("become Bip") and voice.said == ["Bip here."] and
+check("become Bip: said and saved", hub.local_command("become Bip") and voice.said == ["[beep] Bip here."] and
       '"character": "bip"' in H.SETTINGS.read_text())
 check("Bip answers to his name, and to Raoul", all(hub.wake_match(t) for t in ("Bip, what time is it", "Raoul, hello")))
 check("Raoul does not answer to Bip's words", not characters.wake_pattern("raoul").match("Bip, hello"))
@@ -426,7 +426,7 @@ for name, effect in list(X.EFFECTS.items()) + [("whisper", X.whisper)]:
           and len(tone) <= len(y) <= len(tone) + 8000 and 0.02 < np.sqrt(np.mean(y * y)) < 1)
     check(f"effect {name}: copes with a tiny sound", np.isfinite(effect(np.zeros(100, np.float32))).all())
 for name in X.MOMENTS:
-    check(f"moment {name}", 0 < len(X.moment(name)) <= 16000 and np.abs(X.moment(name)).max() <= 0.3)
+    check(f"moment {name}", 0 < len(X.moment(name)) <= 24000 and np.abs(X.moment(name)).max() <= 0.6)
 voice.said.clear()
 board.sent.clear()
 hub.say("[sigh] Hello [whisper] there.", "en", follow=False)
@@ -439,6 +439,17 @@ for path in ("../scripts/raoul.py", "../deploy/install-server.sh"):
     listed = pathlib.Path(__file__).parent / path
     if listed.exists():  # not beside an installed hub
         check(f"every voice is installed by {listed.name}", all(n in listed.read_text(encoding="utf-8") for n in wanted))
+check("six characters, six noises of their own", sorted(c["sign"] for c in characters.CAST.values()) == sorted(X.SIGNATURES))
+for name in X.SIGNATURES:
+    y = X.signature(name)
+    low = np.abs(np.fft.rfft(y))[: int(250 * len(y) / 16000)]
+    check(f"{name}: finite, and above what a tiny speaker loses", np.isfinite(y).all() and
+          (low ** 2).sum() < 0.05 * (np.abs(np.fft.rfft(y)) ** 2).sum())
+    check(f"{name}: a mark, never shown", X.strip(f"[{name}] hi") == "hi" and X.plan(f"[{name}] hi")[0][0] == name)
+hub.wear("grognon")
+voice.said.clear()
+check("asked for its noise", hub.local_command("fais ton cri") and voice.said == ["[meow]"])
+hub.wear("raoul")
 check("heard again", not hub.heard_again("run the tests") and hub.heard_again("Run the tests."))
 
 print("FAILED:" if failures else "all passed", failures or "")

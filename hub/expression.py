@@ -1,4 +1,4 @@
-"""How something is said: marks in the text (whisper, shout, a sigh...) and the sound of each character.
+"""How something is said: marks in the text (whisper, shout, a sigh...), the sound of each character and their signature noises.
 
 A mark such as [whisper] lasts until [/whisper] or the end of what is being said; [sigh], [gasp] and [pause] are
 moments of their own. Marks are never shown on the screen. Audio here is float32 mono at RATE.
@@ -11,7 +11,8 @@ RATE = 16000
 # mark: (pitch, slowness, loudness) on top of the character's own
 STYLES = {"": (1.0, 1.0, 1.0), "whisper": (1.0, 1.22, 1.7), "shout": (1.08, 0.92, 1.8), "excited": (1.07, 0.93, 1.15),
           "soft": (0.96, 1.15, 0.7), "slow": (1.0, 1.35, 1.0), "fast": (1.0, 0.75, 1.0)}
-MOMENTS = ("sigh", "gasp", "pause")
+SIGNATURES = ("chirp", "beep", "hoot", "meow", "whistle", "oooh")
+MOMENTS = ("sigh", "gasp", "pause") + SIGNATURES
 MARK = re.compile(r"\[\s*(/?)\s*(" + "|".join([s for s in STYLES if s] + list(MOMENTS)) + r")\s*\]", re.I)
 
 
@@ -132,8 +133,64 @@ def breathy(x):
 EFFECTS = {"robot": robot, "ghost": ghost, "gravel": gravel, "bark": bark, "breathy": breathy}
 
 
+def _shape(n, attack, release):
+    t = np.arange(n) / RATE
+    return np.clip(t / attack, 0, 1) * np.clip((n / RATE - t) / release, 0, 1)
+
+
+def _voiced(seconds, pitch, formants, tilt=1.0):
+    """A throat: harmonics of a gliding pitch, loudest where the gliding resonances are. `pitch` and each formant
+    are lists of values spread over the sound; a formant is (frequencies, width, strength)."""
+    n = int(seconds * RATE)
+    at = np.linspace(0, 1, n)
+    glide = lambda v: np.interp(at, np.linspace(0, 1, len(v)), v)
+    f0 = glide(pitch)
+    phase = 2 * np.pi * np.cumsum(f0) / RATE
+    out = np.zeros(n)
+    moving = [(glide(f), width, strength) for f, width, strength in formants]
+    for k in range(1, int((RATE / 2) // max(pitch)) + 1):
+        gain = sum(strength / (1 + ((k * f0 - f) / width) ** 2) for f, width, strength in moving)
+        out += gain * np.sin(k * phase) / k ** (tilt - 1)
+    return out
+
+
+def _tone(seconds, freq, harmonics=(1.0,), attack=0.01, release=0.04):
+    n = int(seconds * RATE)
+    f = np.interp(np.linspace(0, 1, n), np.linspace(0, 1, len(freq)), freq)
+    phase = 2 * np.pi * np.cumsum(f) / RATE
+    return sum(a * np.sin((i + 1) * phase) for i, a in enumerate(harmonics)) * _shape(n, attack, release)
+
+
+def signature(name):
+    """Each character's own noise, kept above 300 Hz so that a tiny loudspeaker can say it."""
+    silence = lambda s: np.zeros(int(s * RATE))
+    if name == "chirp":  # Raoul: three bright notes going up
+        parts = [_tone(0.09, [f, f], (1, 0.35), release=0.06) for f in (660, 880)] + [_tone(0.2, [1320, 1320], (1, 0.3), release=0.16)]
+    elif name == "beep":  # Bip
+        parts = [_tone(0.09, [1250, 1250], (1, 0, 0.33, 0, 0.2)), silence(0.07), _tone(0.14, [1680, 1680], (1, 0, 0.33, 0, 0.2))]
+    elif name == "hoot":  # Hulotte: hoo... hoo-ooo
+        parts = [_tone(0.22, [430, 450, 420], (1, 0.3, 0.08), 0.05, 0.1), silence(0.16),
+                 _tone(0.6, [430, 465, 440, 380], (1, 0.3, 0.08), 0.07, 0.25)]
+    elif name == "meow":  # Grognon: one flat, unimpressed "mrow", falling at the end
+        y = _voiced(0.62, [390, 440, 430, 400, 310], [([450, 800, 950, 750, 500], 190, 1.0),
+                                                      ([1100, 2300, 1900, 1250, 850], 260, 0.7), ([3000, 3000], 500, 0.15)])
+        parts = [y * _shape(len(y), 0.1, 0.2)]
+    elif name == "whistle":  # Sergent Pik: the pea rattles
+        blast = lambda s: _tone(s, [2500, 2560], (1, 0.15), 0.01, 0.03) * (0.6 + 0.4 * np.sin(2 * np.pi * 38 * np.arange(int(s * RATE)) / RATE))
+        parts = [blast(0.14), silence(0.08), blast(0.42)]
+    else:  # "oooh", Fantine: up and down like a sheet in a draught
+        t = np.arange(int(1.25 * RATE)) / RATE
+        pitch = np.interp(t, [0, 0.5, 1.25], [380, 640, 340]) * (1 + 0.03 * np.sin(2 * np.pi * 5.5 * t))
+        y = _voiced(1.25, pitch, [([360, 420, 340], 160, 1.0), ([800, 950, 750], 200, 0.45)], tilt=1.4)
+        parts = [y * _shape(len(y), 0.25, 0.4)]
+    out = np.concatenate(parts + [silence(0.12)]).astype(np.float32)
+    return out * (0.55 / max(np.max(np.abs(out)), 1e-6))
+
+
 def moment(name):
     """The sounds that are not words."""
+    if name in SIGNATURES:
+        return signature(name).astype(np.float32)
     rng = np.random.default_rng(3)
     if name == "pause":
         return np.zeros(int(0.45 * RATE), np.float32)

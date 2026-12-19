@@ -435,13 +435,22 @@ class Voice:
     def synth(self, text, lang=None):
         lang = lang if lang in ("en", "fr") else language_of(expression.strip(text), self.lang)
         plan = expression.plan(text, self.who.get("exclaim", ""))
-        habit = self.who.get("habit")
-        if habit and plan and plan[0][0] == "say" and random.random() < habit[1]:
-            plan.insert(0, (habit[0], "", ""))
-        parts = [self.words(said, lang, style) if kind == "say" else expression.moment(kind) for kind, said, style in plan]
+        if plan and plan[0][0] == "say":  # now and then, something of their own before the words
+            draw = random.random()
+            for name, share in self.who.get("habits", ()):
+                if draw < share:
+                    plan.insert(0, (name, "", ""))
+                    break
+                draw -= share
+        effect = expression.EFFECTS.get(self.who.get("effect"))
+        whole = self.who.get("effect") == "ghost"  # an echo belongs to everything; the others only to the words
+        parts = []
+        for kind, said, style in plan:
+            part = self.words(said, lang, style) if kind == "say" else expression.moment(kind)
+            parts.append(effect(part) if effect and not whole and kind == "say" else part)
         out = np.concatenate(parts or [np.zeros(160, np.float32)])
-        if self.who.get("effect"):
-            out = expression.EFFECTS[self.who["effect"]](out)
+        if effect and whole:
+            out = effect(out)
         out = out * 0.8  # room for a shout to be louder; what still overshoots is rounded off, not cut
         over = np.abs(out) > 0.8
         out[over] = np.sign(out[over]) * (0.8 + 0.2 * np.tanh((np.abs(out[over]) - 0.8) / 0.2))
@@ -990,7 +999,8 @@ class Hub:
         self.sent_look = (None, 0.0)
         name, fr = characters.CAST[key]["name"], self.voice.lang == "fr"
         print("character:", key, flush=True)
-        self.say(f"C'est moi, {name}." if fr else f"{name} here.", follow=False)
+        sign = characters.CAST[key]["sign"]
+        self.say(f"[{sign}] C'est moi, {name}." if fr else f"[{sign}] {name} here.", follow=False)
 
     def wake_match(self, text):
         return characters.wake_pattern(self.character).match(text)
@@ -1068,6 +1078,8 @@ class Hub:
         elif re.fullmatch(r"(who can you (be|become)|which characters.*|quels personnages.*|qui peux tu (etre|devenir))", characters.plain(text)):
             names = ", ".join(c["name"] for c in characters.CAST.values())
             self.say(f"Je peux être {names}." if fr else f"I can be {names}.")
+        elif re.fullmatch(r"(do your (sound|noise|thing)|make your (sound|noise)|fais ton (bruit|cri|truc)|miaule|siffle)", characters.plain(text)):
+            self.say(f"[{characters.CAST[self.character]['sign']}]", follow=False)
         elif re.fullmatch(r"(what time is it|what's the time|quelle heure est.?il|il est quelle heure)", t):
             self.say(f"Il est {time.strftime('%H heures %M')}." if fr else f"It is {time.strftime('%H:%M')}.")
         elif re.fullmatch(r"(stop|quiet|shut up|tais[- ]toi|silence|chut)", t):
