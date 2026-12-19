@@ -56,12 +56,12 @@ Unofficial hobby project, not made or endorsed by Anthropic.
 |---|---|---|
 | Raoul | cheerful helper | the default |
 | Bip | a small robot, precise and dry | quick, snappy, facts first |
-| Hulotte | an owl, calm and wise | slow and unhurried, explains why |
-| Grognon | a sarcastic cat | pushes your mug off the desk on success, grumbles if you repeat yourself |
-| Sergent Pik | a drill coach | whistle and red flash when he needs you, nags if you keep him waiting |
-| Fantine | a ghost and drama queen | faints on failure, takes a bow on success |
+| Hulotte (English: Owly) | an owl, calm and wise | slow and unhurried, explains why |
+| Grognon (English: Grumpy) | a sarcastic cat | pushes your mug off the desk on success, grumbles if you repeat yourself |
+| Sergent Pik (English: Sergeant Pik) | a drill coach | whistle and red flash when he needs you, nags if you keep him waiting |
+| Fantine (English: Hoola) | a ghost and drama queen | faints on failure, takes a bow on success |
 
-Also "deviens Hulotte", or `/raoul:setup character`. Each has a voice of its own in English and French, and ways of speaking: shouting, soft, slow or fast, and mouth sounds (sigh, gasp, hiss, swish, sough, rustle,
+In English, Raoul is Bob, and the names above apply on screen, aloud and as wake words. Also "become Owly", "deviens Hulotte", or `/raoul:setup character`. Each has a voice of its own in English and French, and ways of speaking: shouting, soft, slow or fast, and mouth sounds (sigh, gasp, hiss, swish, sough, rustle,
 susurrus, tongue clicks, hums, a yawn, a throat clear and more). Claude marks them in the text (`[soft]`, `[sigh]`...), the screen never shows the marks, and the sounds are made in
 `hub/expression.py`. Each also has a noise of its own: a chirp (Raoul), beeps (Bip), a hoot (Hulotte), a flat meow
 (Grognon), a whistle (Sergent Pik) and an "ooooh" (Fantine). Ask with "do your sound" or "fais ton cri".

@@ -399,7 +399,7 @@ class Voice:
         audio = np.frombuffer(pcm, np.int16).astype(np.float32) / 32768
         if self.parakeet:  # finds the language by itself
             return latin_only(self.parakeet.recognize(audio, sample_rate=RATE).strip())
-        options = dict(beam_size=1, vad_filter=True, hotwords="Raoul", temperature=0.0,
+        options = dict(beam_size=1, vad_filter=True, hotwords=" ".join(dict.fromkeys(("Raoul", self.who["en" if self.lang == "en" and "en" in self.who else "name"]))), temperature=0.0,
                        condition_on_previous_text=False)
         # one language at a time: guessing it would double the time and garble short phrases
         segs, _ = self.stt.transcribe(audio, language=self.lang, **options)
@@ -509,7 +509,7 @@ class Hub:
         lang = getattr(self.voice, "lang", "en") if hasattr(self, "voice") else "en"
         title, body, top = (on_screen(x, lang) for x in (title, body, top))
         # whoever is worn goes by their own name: in titles, and in his own prompts (never in what is being said)
-        name = characters.CAST[self.character]["name"]
+        name = characters.name_of(self.character, lang)
         title = str(title).replace("Raoul", name)
         if state in ("idle", "sleep", "listen", "turn", "wave"):
             body = str(body).replace("Raoul", name)
@@ -995,7 +995,7 @@ class Hub:
         self.wear(key)
         self.save_settings()
         self.sent_look = (None, 0.0)
-        name, fr = characters.CAST[key]["name"], self.voice.lang == "fr"
+        name, fr = characters.name_of(key, self.voice.lang), self.voice.lang == "fr"
         print("character:", key, flush=True)
         sign = characters.CAST[key]["sign"]
         self.say(f"[{sign}] C'est moi, {name}." if fr else f"[{sign}] {name} here.", follow=False)
@@ -1019,7 +1019,7 @@ class Hub:
             try:
                 with self.io_lock:
                     if data:
-                        self.show_for(90, "think", characters.CAST[key]["name"], "getting ready...")
+                        self.show_for(90, "think", characters.name_of(key, self.voice.lang), "getting ready...")
                     for off in range(0, max(len(data), 1), 4096):
                         self.board.send("C", struct.pack("<II", off, len(data)) + data[off:off + 4096])
                     print(f"look sent: {key}, {len(data) // 1024} KB", flush=True)
@@ -1074,7 +1074,7 @@ class Hub:
         elif characters.asked_for(text):
             self.set_character(characters.asked_for(text))
         elif re.fullmatch(r"(who can you (be|become)|which characters.*|quels personnages.*|qui peux tu (etre|devenir))", characters.plain(text)):
-            names = ", ".join(c["name"] for c in characters.CAST.values())
+            names = ", ".join(characters.name_of(k, self.voice.lang) for k in characters.CAST)
             self.say(f"Je peux être {names}." if fr else f"I can be {names}.")
         elif re.fullmatch(r"(do your (sound|noise|thing)|make your (sound|noise)|fais ton (bruit|cri|truc)|miaule|siffle)", characters.plain(text)):
             self.say(f"[{characters.CAST[self.character]['sign']}]", follow=False)

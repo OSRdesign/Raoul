@@ -462,6 +462,14 @@ check("an old whisper mark is dropped in silence", [k for k, _, _ in X.plan("[wh
 for name in X.SOUNDS:
     y = X.mouth(name)
     check(f"{name}: a mouth sound, soft and finite", np.isfinite(y).all() and 0.2 < np.abs(y).max() <= 0.51 and X.plan(f"[{name}]") == [(name, "", "")])
+for said, key in (("become Owly", "hulotte"), ("be Grumpy", "grognon"), ("change into Hoola", "fantine"), ("become Bob", "raoul"),
+                  ("deviens Hulotte", "hulotte")):
+    check(f"asked for by either name: {said}", characters.asked_for(said) == key)
+for key, said in (("raoul", "Bob, what time is it"), ("hulotte", "Hey Owly, hello"), ("grognon", "Grumpy stop"), ("fantine", "Hoola are you there")):
+    check(f"wakes on the English name: {said}", characters.wake_pattern(key).match(said) is not None)
+check("English names in English only", [characters.name_of(k, "en") for k in characters.CAST] ==
+      ["Bob", "Bip", "Owly", "Grumpy", "Sergeant Pik", "Hoola"] and characters.name_of("raoul", "fr") == "Raoul")
+check("Claude is told both names", "Owly" in characters.manner("hulotte") and "Hulotte" in characters.manner("hulotte"))
 check("heard again", not hub.heard_again("run the tests") and hub.heard_again("Run the tests."))
 
 print("FAILED:" if failures else "all passed", failures or "")

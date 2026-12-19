@@ -1,7 +1,7 @@
 {
   "name": "raoul",
   "license": "SEE LICENSE IN LICENSE",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "A desk companion for Claude Code on an ESP32 board: talk to your sessions, hear them answer, see what they do, approve from across the desk.",
   "mcpServers": {
     "raoul": {
