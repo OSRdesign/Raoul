@@ -48,6 +48,17 @@ chat. A board can also be flashed from the browser with `web/index.html` (GitHub
 
 Unofficial hobby project, not made or endorsed by Anthropic.
 
+## Uninstall
+
+In Claude Code:
+
+    /raoul:setup uninstall
+    /plugin uninstall raoul@raoul
+
+This removes the permission rules and stops the hub, and deletes `~/.raoul` if you say so. With a server, it disables
+the services there and offers to delete `~/raoul-hub`. The board keeps Raoul's firmware: restore your factory copy if
+you saved one when flashing. The speech recognition model stays in the Hugging Face cache.
+
 ## Characters
 
 ![The six characters](docs/img/characters.png)
