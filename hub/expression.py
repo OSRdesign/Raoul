@@ -181,9 +181,11 @@ def signature(name):
         rough = np.convolve(rough, np.ones(7) / 7, "valid")
         growl = y * (1 - 0.9 * middle * (1 - rattle)) + 0.35 * np.std(y) * middle * rattle * rough / np.std(rough)
         parts = [growl * _shape(len(y), 0.1, 0.28)]
-    elif name == "whistle":  # Sergent Pik: the pea rattles
-        blast = lambda s: _tone(s, [2500, 2560], (1, 0.15), 0.01, 0.03) * (0.6 + 0.4 * np.sin(2 * np.pi * 38 * np.arange(int(s * RATE)) / RATE))
-        parts = [blast(0.14), silence(0.08), blast(0.42)]
+    elif name == "whistle":  # Sergent Pik: two blasts of 0.3 s, 0.1 s apart, round rather than shrill
+        def blast():
+            rattle = 0.8 + 0.2 * np.sin(2 * np.pi * 30 * np.arange(int(0.3 * RATE)) / RATE)
+            return _tone(0.3, [1650, 1700], (1, 0.06), 0.025, 0.05) * rattle
+        parts = [blast(), silence(0.1), blast()]
     else:  # "oooh", Fantine: up and down like a sheet in a draught
         t = np.arange(int(1.25 * RATE)) / RATE
         pitch = np.interp(t, [0, 0.5, 1.25], [380, 640, 340]) * (1 + 0.03 * np.sin(2 * np.pi * 5.5 * t))
