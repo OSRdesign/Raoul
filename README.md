@@ -30,7 +30,7 @@ screen and some labels are redrawn.</sub>
 | You need | |
 |---|---|
 | Board | LAFVIN ESP32-S3 1.69" (camera, speaker) and/or M5Stack Core2 (touch) |
-| Computer | Windows PC with Claude Code and Python 3 |
+| Computer | Windows PC with Claude Code, [Git](https://git-scm.com/download/win) (on PATH) and Python 3 |
 | Optional | a Linux machine reachable by ssh, for the always-on features |
 
 In Claude Code:
