@@ -9,7 +9,7 @@ import numpy as np
 
 RATE = 16000
 # mark: (pitch, slowness, loudness) on top of the character's own
-STYLES = {"": (1.0, 1.0, 1.0), "whisper": (1.0, 1.22, 0.85), "shout": (1.08, 0.92, 1.8), "excited": (1.07, 0.93, 1.15),
+STYLES = {"": (1.0, 1.0, 1.0), "whisper": (1.0, 1.22, 1.7), "shout": (1.08, 0.92, 1.8), "excited": (1.07, 0.93, 1.15),
           "soft": (0.96, 1.15, 0.7), "slow": (1.0, 1.35, 1.0), "fast": (1.0, 0.75, 1.0)}
 MOMENTS = ("sigh", "gasp", "pause")
 MARK = re.compile(r"\[\s*(/?)\s*(" + "|".join([s for s in STYLES if s] + list(MOMENTS)) + r")\s*\]", re.I)
