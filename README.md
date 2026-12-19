@@ -42,7 +42,8 @@ In Claude Code:
 
 The setup asks what you want, flashes the board with a ready-made image, installs the hub in `~/.raoul`, and if you
 choose, sets up Wi-Fi, the server and Home Assistant. Passwords and tokens are typed in a separate window, never in the
-chat. A board can also be flashed from the browser with `web/index.html` (GitHub Pages). Full manual: `docs/manual.html`.
+chat. A board can also be flashed from the
+[browser](https://osrdesign.github.io/Raoul/web/) (Chrome or Edge). Full manual: `docs/manual.html`.
 
 `/raoul:talk` talks with the current session (**the microphone is on until `/raoul:off`**).
 
