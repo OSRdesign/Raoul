@@ -1,6 +1,6 @@
-"""How something is said: marks in the text (whisper, shout, a sigh...), the sound of each character and their signature noises.
+"""How something is said: marks in the text (shout, soft, a sigh...), the sound of each character and their signature noises.
 
-A mark such as [whisper] lasts until [/whisper] or the end of what is being said; [sigh], [gasp] and [pause] are
+A mark such as [soft] lasts until [/soft] or the end of what is being said; [sigh], [hiss], [pause] and the like are
 moments of their own. Marks are never shown on the screen. Audio here is float32 mono at RATE.
 """
 import re
@@ -9,11 +9,14 @@ import numpy as np
 
 RATE = 16000
 # mark: (pitch, slowness, loudness) on top of the character's own
-STYLES = {"": (1.0, 1.0, 1.0), "whisper": (1.0, 1.22, 1.7), "shout": (1.08, 0.92, 1.8), "excited": (1.07, 0.93, 1.15),
+STYLES = {"": (1.0, 1.0, 1.0), "shout": (1.08, 0.92, 1.8), "excited": (1.07, 0.93, 1.15),
           "soft": (0.96, 1.15, 0.7), "slow": (1.0, 1.35, 1.0), "fast": (1.0, 0.75, 1.0)}
 SIGNATURES = ("chirp", "beep", "hoot", "meow", "whistle", "oooh")
-MOMENTS = ("sigh", "gasp", "pause") + SIGNATURES
-MARK = re.compile(r"\[\s*(/?)\s*(" + "|".join([s for s in STYLES if s] + list(MOMENTS)) + r")\s*\]", re.I)
+SOUNDS = ("sigh", "gasp", "hiss", "swish", "sough", "rustle", "susurrus",
+          "pop", "mhm", "click", "hmm", "tsk", "hmph", "yawn", "ahem", "pff", "sniff")  # made with the mouth, not words
+MOMENTS = SOUNDS + ("pause",) + SIGNATURES
+DROPPED = ("whisper",)  # no longer a way of speaking: still taken out of the text, never read aloud
+MARK = re.compile(r"\[\s*(/?)\s*(" + "|".join([s for s in STYLES if s] + list(MOMENTS + DROPPED)) + r")\s*\]", re.I)
 
 
 def strip(text):
@@ -21,7 +24,7 @@ def strip(text):
 
 
 def plan(text, exclaim=""):
-    """[("say", words, style) | ("sigh"/"gasp"/"pause", "", "")] in order. `exclaim` is the style a sentence ending
+    """[("say", words, style) | (moment, "", "")] in order. `exclaim` is the style a sentence ending
     in "!" takes when nothing else was asked."""
     out, style, at = [], "", 0
 
@@ -41,7 +44,7 @@ def plan(text, exclaim=""):
         closing, name = m[1], m[2].lower()
         if name in MOMENTS:
             out.append((name, "", ""))
-        else:
+        elif name in STYLES:
             style = "" if closing else name
     words(str(text)[at:])
     return out
@@ -77,22 +80,6 @@ def resample(x, src):
         x = np.convolve(x, taps / taps.sum(), "same")
     t = np.arange(int(len(x) * RATE / src)) * src / RATE
     return np.interp(t, np.arange(len(x)), x).astype(np.float32)
-
-
-def whisper(x, seed=1):
-    """The shape of the voice with breath instead of the buzz of the vocal cords."""
-    if len(x) < 512:
-        return x
-    padded, window, starts, s = _spectra(x)
-    mag = np.abs(s)
-    kernel = np.ones(9) / 9  # the envelope without the harmonics
-    env = np.apply_along_axis(lambda m: np.convolve(m, kernel, "same"), 1, mag)
-    f = np.arange(env.shape[1]) * RATE / 512  # no chest, a little air, and no hiss at the top
-    env *= np.clip(f / 500, 0.1, 1) * (1 + 0.4 * np.clip((f - 1000) / 2000, 0, 1)) / (1 + (f / 5000) ** 6)
-    noise = np.random.default_rng(seed).standard_normal(len(padded)).astype(np.float32)
-    air = np.fft.rfft(np.stack([noise[i:i + 512] * window for i in starts]), axis=1)  # one breath, not one per frame
-    breath = _level(_rebuild(env * air / np.sqrt(np.sum(window ** 2)), len(padded), window, starts), x)
-    return (0.85 * breath + 0.15 * x).astype(np.float32)  # a trace of the voice keeps the words clear
 
 
 def limit(x, ceiling=0.85, width=160):
@@ -138,11 +125,7 @@ def bark(x):
     return x if peak < 1e-4 else (np.tanh(2.6 * x / peak) / np.tanh(2.6) * peak).astype(np.float32)
 
 
-def breathy(x):
-    return (0.8 * x + 0.35 * whisper(x, 7)).astype(np.float32)
-
-
-EFFECTS = {"robot": robot, "ghost": ghost, "gravel": gravel, "bark": bark, "breathy": breathy}
+EFFECTS = {"robot": robot, "ghost": ghost, "gravel": gravel, "bark": bark}
 
 
 def _shape(n, attack, release):
@@ -207,17 +190,111 @@ def signature(name):
     return out * (0.55 / max(np.max(np.abs(out)), 1e-6))
 
 
+def _air(seconds, centre, width, seed=3):
+    """Breath through a mouth that moves: noise kept around `centre` Hz, give or take `width`, both of which glide."""
+    n = int(seconds * RATE)
+    noise = np.random.default_rng(seed).standard_normal(n).astype(np.float32)
+    padded, window, starts, s = _spectra(noise)
+    at = np.linspace(0, 1, len(starts))
+    glide = lambda v: np.interp(at, np.linspace(0, 1, len(v)), v)[:, None]
+    f = np.arange(s.shape[1]) * RATE / 512
+    return _rebuild(s * np.exp(-0.5 * ((f - glide(centre)) / glide(width)) ** 2), len(padded), window, starts)
+
+
+def mouth(name):
+    """Sounds a mouth makes that are not speech."""
+    rng = np.random.default_rng(5)
+    curve = lambda n, *v: np.interp(np.linspace(0, 1, n), np.linspace(0, 1, len(v)), v)
+    if name == "sigh":  # a breath let out, sinking
+        y = _air(0.9, [1300, 900, 500], [650, 450, 300])
+        y *= curve(len(y), 0, 1, 0.75, 0.45, 0.2, 0)
+        loud = 0.34
+    elif name == "gasp":  # a breath taken in, sharply
+        y = _air(0.4, [700, 1500, 2300], [400, 700, 900])
+        y *= curve(len(y), 0, 0.15, 0.45, 1, 0)
+        loud = 0.34
+    elif name == "hiss":  # "ssss"
+        y = _air(0.7, [4800, 5200, 4600], [900, 900, 800])
+        y *= curve(len(y), 0, 0.9, 1, 1, 0.8, 0)
+        loud = 0.25
+    elif name == "swish":  # one quick sweep
+        y = _air(0.35, [700, 2600, 4800, 1800], [300, 800, 900, 600])
+        y *= curve(len(y), 0, 0.3, 1, 0.4, 0)
+        loud = 0.4
+    elif name == "sough":  # wind in the trees: two slow swells
+        y = _air(1.3, [350, 650, 420, 800, 350], [170, 280, 200, 320, 160])
+        y *= curve(len(y), 0, 0.6, 0.95, 0.45, 0.7, 1, 0.5, 0)
+        loud = 0.36
+    elif name == "rustle":  # leaves or paper: many small dry ticks
+        y = _air(0.9, [2900, 3500, 2500], [1300, 1500, 1100])
+        ticks = np.zeros(len(y))
+        for start in rng.integers(0, len(y) - 400, 55):
+            ticks[start:start + 400] += rng.uniform(0.25, 1) * np.exp(-np.arange(400) / 70)
+        y *= ticks * curve(len(y), 0.3, 1, 0.6, 0.9, 0)
+        loud = 0.4
+    elif name == "pop":  # a finger in the cheek
+        t = np.arange(int(0.11 * RATE)) / RATE
+        y = np.sin(2 * np.pi * np.cumsum(350 + 900 * np.clip(t / 0.06, 0, 1)) / RATE) * np.clip(t / 0.004, 0, 1) * np.exp(-t / 0.03)
+        loud = 0.5
+    elif name in ("click", "tsk"):  # the tongue: one hard cluck, or two thin "ts ts"
+        one = _air(0.09, [1700, 1400] if name == "click" else [4300, 3800], [250, 200] if name == "click" else [900, 800])
+        one *= np.exp(-np.arange(len(one)) / (90 if name == "click" else 260))
+        y = one if name == "click" else np.concatenate([one, np.zeros(int(0.12 * RATE)), one])
+        loud = 0.5 if name == "click" else 0.32
+    elif name in ("mhm", "hmm"):  # closed mouth: "mm-HM" going up, or a long "hmmm" that wonders
+        said = lambda seconds, pitch: _voiced(seconds, pitch, [([480, 480], 160, 1.0), ([1100, 1100], 300, 0.25)], tilt=1.5)
+        if name == "mhm":
+            low, high = said(0.16, [330, 320]), said(0.28, [410, 470])
+            y = np.concatenate([low * _shape(len(low), 0.03, 0.06), np.zeros(int(0.06 * RATE)), high * _shape(len(high), 0.03, 0.12)])
+        else:
+            y = said(0.85, [260, 255, 250, 285, 320]) * _shape(int(0.85 * RATE), 0.1, 0.25)
+        loud = 0.4
+    elif name == "hmph":  # a short snort through the nose, mouth shut
+        hum = _voiced(0.14, [300, 220], [([350, 300], 150, 1.0), ([1200, 1000], 350, 0.2)], tilt=1.5)
+        hum *= _shape(len(hum), 0.01, 0.07)
+        puff = _air(0.28, [1400, 700], [600, 350])
+        puff *= curve(len(puff), 0, 1, 0.35, 0.1, 0)
+        y = np.concatenate([hum / max(np.abs(hum).max(), 1e-6), 0.8 * puff / max(np.abs(puff).max(), 1e-6)])
+        loud = 0.42
+    elif name == "yawn":  # wide open, up and then all the way down
+        y = _voiced(1.3, [250, 330, 310, 250, 190], [([400, 750, 800, 650, 400], 200, 1.0),
+                                                     ([1500, 1150, 1100, 1000, 900], 300, 0.5)], tilt=1.3)
+        y = y / max(np.abs(y).max(), 1e-6) * curve(len(y), 0, 0.6, 1, 0.8, 0.45, 0)
+        air = _air(1.3, [900, 1100, 700], [500, 600, 400])
+        y += 0.3 * air / max(np.abs(air).max(), 1e-6) * curve(len(y), 0, 0.7, 0.6, 0.4, 0.8, 0)
+        loud = 0.4
+    elif name == "ahem":  # a throat cleared: "a-HEM"
+        def rasp(seconds, formant):
+            v = _voiced(seconds, [210, 190], [([formant, formant], 180, 1.0), ([1300, 1200], 300, 0.4)])
+            air = _air(seconds, [formant, formant], [400, 400])
+            t = np.arange(len(v)) / RATE
+            v = v / max(np.abs(v).max(), 1e-6) * (0.55 + 0.45 * np.abs(np.sin(np.pi * 45 * t)))
+            return (v + 0.5 * air / max(np.abs(air).max(), 1e-6)) * _shape(len(v), 0.012, 0.06)
+        y = np.concatenate([rasp(0.13, 650), np.zeros(int(0.07 * RATE)), 1.3 * rasp(0.3, 420)])
+        loud = 0.45
+    elif name == "pff":  # lips letting air go, flapping a little
+        y = _air(0.5, [1600, 1000, 700], [900, 600, 450])
+        y *= curve(len(y), 1, 0.8, 0.5, 0.25, 0) * (0.6 + 0.4 * np.abs(np.sin(np.pi * 24 * np.arange(len(y)) / RATE)))
+        y *= np.clip(np.arange(len(y)) / 100, 0, 1)
+        loud = 0.4
+    elif name == "sniff":  # two quick breaths up the nose
+        one = _air(0.17, [1800, 2900], [600, 900])
+        one *= curve(len(one), 0, 0.5, 1, 0)
+        y = np.concatenate([one, np.zeros(int(0.09 * RATE)), 1.2 * one])
+        loud = 0.32
+    else:  # susurrus: a soft, uneven murmur of air, several at once
+        y = sum(_air(1.2, c, [220, 300, 220], seed) * curve(int(1.2 * RATE), *rng.uniform(0.05, 1, 14))
+                for seed, c in enumerate(([700, 950, 650], [1500, 1200, 1700], [2900, 3300, 2600]), 20))
+        y *= curve(len(y), 0, 1, 1, 1, 1, 0)
+        loud = 0.3
+    return (y * (loud / max(np.max(np.abs(y)), 1e-6))).astype(np.float32)
+
+
 def moment(name):
     """The sounds that are not words."""
     if name in SIGNATURES:
         return signature(name).astype(np.float32)
-    rng = np.random.default_rng(3)
     if name == "pause":
         return np.zeros(int(0.45 * RATE), np.float32)
-    n = int((0.75 if name == "sigh" else 0.4) * RATE)
-    noise = np.convolve(rng.standard_normal(n + 8), np.ones(9) / 9, "valid")[:n]
-    t = np.linspace(0, 1, n)
-    shape = np.sin(np.pi * t ** 0.5) * (1 - t) if name == "sigh" else t ** 2 * np.clip((1 - t) * 8, 0, 1)
-    breath = (noise * shape).astype(np.float32)
-    breath *= (0.16 if name == "sigh" else 0.2) / max(np.max(np.abs(breath)), 1e-6)
-    return np.concatenate([breath, np.zeros(int(0.15 * RATE), np.float32)])
+    sound = mouth(name)
+    return np.concatenate([sound, np.zeros(int(0.15 * RATE), np.float32)])

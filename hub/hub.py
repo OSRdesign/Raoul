@@ -430,7 +430,7 @@ class Voice:
         pcm = np.concatenate([np.frombuffer(c.audio_int16_bytes, np.int16) for c in chunks]).astype(np.float32) / 32768
         src = chunks[0].sample_rate * pitch  # said slower by `pitch`, then played that much faster
         out = expression.resample(pcm, src)
-        return (expression.whisper(out) if style == "whisper" else out) * gain
+        return out * gain
 
     def synth(self, text, lang=None):
         lang = lang if lang in ("en", "fr") else language_of(expression.strip(text), self.lang)
@@ -447,8 +447,7 @@ class Voice:
         parts = []
         for kind, said, style in plan:
             part = self.words(said, lang, style) if kind == "say" else expression.moment(kind)
-            # a whisper is left alone: an effect on top of breath only makes it harsh
-            parts.append(effect(part) if effect and not whole and kind == "say" and style != "whisper" else part)
+            parts.append(effect(part) if effect and not whole and kind == "say" else part)
         out = np.concatenate(parts or [np.zeros(160, np.float32)])
         if effect and whole:
             out = effect(out)

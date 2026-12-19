@@ -61,8 +61,8 @@ Unofficial hobby project, not made or endorsed by Anthropic.
 | Sergent Pik | a drill coach | whistle and red flash when he needs you, nags if you keep him waiting |
 | Fantine | a ghost and drama queen | faints on failure, takes a bow on success |
 
-Also "deviens Hulotte", or `/raoul:setup character`. Each has a voice of its own in English and French, and ways of speaking: whispers, shouts, sighs, gasps. Claude marks
-them in the text (`[whisper]`, `[sigh]`...), the screen never shows the marks, and the sounds are made in
+Also "deviens Hulotte", or `/raoul:setup character`. Each has a voice of its own in English and French, and ways of speaking: shouting, soft, slow or fast, and mouth sounds (sigh, gasp, hiss, swish, sough, rustle,
+susurrus, tongue clicks, hums, a yawn, a throat clear and more). Claude marks them in the text (`[soft]`, `[sigh]`...), the screen never shows the marks, and the sounds are made in
 `hub/expression.py`. Each also has a noise of its own: a chirp (Raoul), beeps (Bip), a hoot (Hulotte), a flat meow
 (Grognon), a whistle (Sergent Pik) and an "ooooh" (Fantine). Ask with "do your sound" or "fais ton cri".
 

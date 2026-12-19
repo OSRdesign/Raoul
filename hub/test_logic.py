@@ -414,13 +414,13 @@ titles = {d.decode().split("\t")[1] for k, d in board.sent if k == "F" and d.sta
 check("every subtitle page keeps the name", titles == {"Bip"})
 hub.wear("raoul")
 import expression as X
-check("marks are not shown", X.strip("[sigh] Again? [whisper] Fine. [/whisper] Go.") == "Again? Fine. Go.")
-check("a plan: moments and styles", [(k, s) for k, _, s in X.plan("[gasp] Oh no! [whisper] It is gone. [/whisper] Right.", "excited")]
-      == [("gasp", ""), ("say", "excited"), ("say", "whisper"), ("say", "")])
+check("marks are not shown", X.strip("[sigh] Again? [whisper] Fine. [/soft] Go.") == "Again? Fine. Go.")
+check("a plan: moments and styles", [(k, s) for k, _, s in X.plan("[gasp] Oh no! [soft] It is gone. [/soft] Right.", "excited")]
+      == [("gasp", ""), ("say", "excited"), ("say", "soft"), ("say", "")])
 check("a mark left open stops with the text", [s for _, _, s in X.plan("[shout] Go. Now.")] == ["shout"])
 check("other brackets are left alone", X.strip("read [chapter 2]") == "read [chapter 2]")
 tone = (0.5 * np.sin(2 * np.pi * 220 * np.arange(16000) / 16000)).astype(np.float32)
-for name, effect in list(X.EFFECTS.items()) + [("whisper", X.whisper)]:
+for name, effect in list(X.EFFECTS.items()):
     y = effect(tone)
     check(f"effect {name}: sound of the same length or a short tail", y.dtype == np.float32 and np.isfinite(y).all()
           and len(tone) <= len(y) <= len(tone) + 8000 and 0.02 < np.sqrt(np.mean(y * y)) < 1)
@@ -429,9 +429,9 @@ for name in X.MOMENTS:
     check(f"moment {name}", 0 < len(X.moment(name)) <= 24000 and np.abs(X.moment(name)).max() <= 0.6)
 voice.said.clear()
 board.sent.clear()
-hub.say("[sigh] Hello [whisper] there.", "en", follow=False)
+hub.say("[sigh] Hello [hiss] there.", "en", follow=False)
 shown = " ".join(d.decode().split("\t")[2] for k, d in board.sent if k == "F" and d.startswith(b"speak"))
-check("said with its marks, shown without", voice.said == ["[sigh] Hello [whisper] there."] and "[" not in shown and "Hello there." in shown)
+check("said with its marks, shown without", voice.said == ["[sigh] Hello [hiss] there."] and "[" not in shown and "Hello there." in shown)
 who = characters.CAST
 check("Grognon: a pitch of his own in French", who["grognon"]["pitch_fr"] != who["grognon"]["pitch"])
 wanted = {name for c in who.values() for name, _ in c["voices"].values()}
@@ -456,6 +456,12 @@ spectrum = np.abs(np.fft.rfft(kept[1600:6400] * np.hanning(4800)))
 check("limiter: nothing past the ceiling", np.abs(kept).max() <= 0.851)
 check("limiter: a tone stays a tone", (spectrum[86:95] ** 2).sum() > 0.999 * (spectrum ** 2).sum())
 check("limiter: quiet sound untouched", np.array_equal(X.limit(loud * 0.25), (loud * 0.25).astype(np.float32)))
+check("no whispered voice left", "whisper" not in X.STYLES and "breathy" not in X.EFFECTS and
+      "whisper" not in " ".join(characters.manner(k) for k in characters.CAST))
+check("an old whisper mark is dropped in silence", [k for k, _, _ in X.plan("[whisper] Hello.")] == ["say"])
+for name in X.SOUNDS:
+    y = X.mouth(name)
+    check(f"{name}: a mouth sound, soft and finite", np.isfinite(y).all() and 0.2 < np.abs(y).max() <= 0.51 and X.plan(f"[{name}]") == [(name, "", "")])
 check("heard again", not hub.heard_again("run the tests") and hub.heard_again("Run the tests."))
 
 print("FAILED:" if failures else "all passed", failures or "")
