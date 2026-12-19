@@ -447,13 +447,12 @@ class Voice:
         parts = []
         for kind, said, style in plan:
             part = self.words(said, lang, style) if kind == "say" else expression.moment(kind)
-            parts.append(effect(part) if effect and not whole and kind == "say" else part)
+            # a whisper is left alone: an effect on top of breath only makes it harsh
+            parts.append(effect(part) if effect and not whole and kind == "say" and style != "whisper" else part)
         out = np.concatenate(parts or [np.zeros(160, np.float32)])
         if effect and whole:
             out = effect(out)
-        out = out * 0.8  # room for a shout to be louder; what still overshoots is rounded off, not cut
-        over = np.abs(out) > 0.8
-        out[over] = np.sign(out[over]) * (0.8 + 0.2 * np.tanh((np.abs(out[over]) - 0.8) / 0.2))
+        out = expression.limit(out * 0.8)  # room for a shout to be louder, and never past the ceiling
         return (np.clip(out, -1, 1) * 32767).astype(np.int16).tobytes()
 
 

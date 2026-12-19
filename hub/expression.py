@@ -87,10 +87,22 @@ def whisper(x, seed=1):
     mag = np.abs(s)
     kernel = np.ones(9) / 9  # the envelope without the harmonics
     env = np.apply_along_axis(lambda m: np.convolve(m, kernel, "same"), 1, mag)
-    env *= np.clip(np.arange(env.shape[1]) / 16, 0.1, 1) * (1 + np.arange(env.shape[1]) / 128)  # no chest, more air
-    phase = np.random.default_rng(seed).uniform(0, 2 * np.pi, env.shape)
-    breath = _level(_rebuild(env * np.exp(1j * phase), len(padded), window, starts), x)
+    f = np.arange(env.shape[1]) * RATE / 512  # no chest, a little air, and no hiss at the top
+    env *= np.clip(f / 500, 0.1, 1) * (1 + 0.4 * np.clip((f - 1000) / 2000, 0, 1)) / (1 + (f / 5000) ** 6)
+    noise = np.random.default_rng(seed).standard_normal(len(padded)).astype(np.float32)
+    air = np.fft.rfft(np.stack([noise[i:i + 512] * window for i in starts]), axis=1)  # one breath, not one per frame
+    breath = _level(_rebuild(env * air / np.sqrt(np.sum(window ** 2)), len(padded), window, starts), x)
     return (0.85 * breath + 0.15 * x).astype(np.float32)  # a trace of the voice keeps the words clear
+
+
+def limit(x, ceiling=0.85, width=160):
+    """Turns the level down around a peak that would not fit, without bending the waveform."""
+    if not len(x) or np.max(np.abs(x)) <= ceiling:
+        return x.astype(np.float32)
+    need = np.minimum(1.0, ceiling / np.maximum(np.abs(x), 1e-9))
+    hold = np.lib.stride_tricks.sliding_window_view(np.pad(need, width, constant_values=1.0), 2 * width + 1).min(axis=1)
+    gain = np.convolve(np.pad(hold, width, mode="edge"), np.ones(2 * width + 1) / (2 * width + 1), "valid")
+    return (x * gain).astype(np.float32)
 
 
 def robot(x):
