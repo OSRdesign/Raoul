@@ -85,6 +85,14 @@ def hub(path, timeout=90, **args):
                            "(if that file does not exist, run /raoul:setup)")
 
 
+def in_character(reply):
+    """What was said, with a note on how to answer when someone other than Raoul is on the screen."""
+    text = reply.get("text")
+    if text and reply.get("character", "raoul") != "raoul":
+        text += f"\n(You are speaking as {reply['character']} on the little screen: {reply['manner']})"
+    return text
+
+
 def call(name, a):
     text = lambda s: [{"type": "text", "text": s}]
     if name == "say":
@@ -103,7 +111,7 @@ def call(name, a):
     if name == "listen":
         end = time.time() + min(int(a.get("seconds", 60)), 600)
         while time.time() < end:
-            heard = hub("/poll", wait=max(1, min(20, end - time.time())))["text"]
+            heard = in_character(hub("/poll", wait=max(1, min(20, end - time.time()))))
             if heard:
                 return text(heard)
         return text("(nothing was said)")
@@ -122,7 +130,7 @@ def pump():
     while True:
         try:
             if CHANNEL:
-                heard = hub("/poll", wait=20)["text"]
+                heard = in_character(hub("/poll", wait=20))
                 if heard:
                     send({"method": "notifications/claude/channel",
                           "params": {"content": heard, "meta": {"via": "voice"}}})

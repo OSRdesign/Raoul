@@ -13,6 +13,7 @@ watch what it is doing and approve a command from across the desk.
 ## What he does
 
 * **Voice chat with Claude Code**: say "Raoul, ..." and the session answers aloud. French or English.
+* **Six characters**: each with its own face, voice, manner and reactions. Say "become Bip".
 * **Live status**: the face shows thinking, coding, running a command, or waiting for you.
 * **Approvals from the desk**: a double-press or a touch on *Allow*, only when the whole command is on screen.
 * **Eyes** (LAFVIN board with camera): "what do you see?" takes a photo, after you agree.
@@ -46,6 +47,24 @@ chat. A board can also be flashed from the browser with `web/index.html` (GitHub
 `/raoul:talk` talks with the current session (**the microphone is on until `/raoul:off`**).
 
 Unofficial hobby project, not made or endorsed by Anthropic.
+
+## Characters
+
+![The six characters](docs/img/characters.png)
+
+| Say "become ..." | Who | What is different |
+|---|---|---|
+| Raoul | cheerful helper | the default |
+| Bip | a small robot, precise and dry | quick, snappy, facts first |
+| Hulotte | an owl, calm and wise | slow and unhurried, explains why |
+| Grognon | a sarcastic cat | pushes your mug off the desk on success, grumbles if you repeat yourself |
+| Sergent Pik | a drill coach | whistle and red flash when he needs you, nags if you keep him waiting |
+| Fantine | a ghost and drama queen | faints on failure, takes a bow on success |
+
+Also "deviens Hulotte", or `/raoul:setup character`. The board changes in 30 to 45 seconds, keeps the look after a
+restart, and needs no flashing. "Raoul" always wakes whoever is there; each also answers to their own name. The permission
+screen stays calm for all of them. Drawings: `firmware/assets/characters.py`; voice, manner and lines:
+`hub/characters.py`.
 
 ## Using him
 

@@ -165,8 +165,9 @@ def cards(buffer, searched=False):
     return buffer, ""
 
 
-def answer(proc, heard):
-    message = f"[{time.strftime('%A %d %B %Y, %H:%M')}] {heard}"
+def answer(proc, heard, who=""):
+    note_who = f" [Your character now, for tone only: {who}]" if who else ""
+    message = f"[{time.strftime('%A %d %B %Y, %H:%M')}]{note_who} {heard}"
     proc.stdin.write(json.dumps({"type": "user", "message": {"role": "user", "content": message}}) + "\n")
     proc.stdin.flush()
     to_say, spoken = queue.Queue(), []
@@ -213,9 +214,9 @@ def answer(proc, heard):
 def listen(inbox):
     while True:
         try:
-            heard = hub("/poll", wait=20)["text"]
-            if heard:
-                inbox.put(heard)
+            reply = hub("/poll", wait=20)
+            if reply["text"]:  # said each time: who is worn may change in the middle of a conversation
+                inbox.put((reply["text"], f"{reply.get('character', 'raoul')}: {reply.get('manner', '')}"))
         except OSError:
             time.sleep(3)
 
@@ -226,14 +227,14 @@ def main():
     proc, last = None, 0.0
     print("brain ready", flush=True)
     while True:
-        heard = inbox.get()
+        heard, who = inbox.get()
         if proc and (proc.poll() is not None or time.time() - last > FORGET_AFTER):
             proc.kill()
             proc = None
         try:
             proc = proc or start()
             hub("/show", title="Thinking", body=heard[:52], mood="think")
-            answer(proc, heard)
+            answer(proc, heard, who)
         except (OSError, RuntimeError, ValueError) as e:
             print("brain error:", repr(e), flush=True)
             if proc:

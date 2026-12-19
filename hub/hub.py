@@ -11,6 +11,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 
 import numpy as np
+
+import characters
 import serial
 import serial.tools.list_ports
 from PIL import Image
@@ -26,6 +28,7 @@ TOKEN_FILE = HERE / "token"
 SETTINGS = HERE / ("settings-core2.json" if os.environ.get("RAOUL_BOARD") == "core2" else "settings.json")
 NOTES_FILE = pathlib.Path(os.environ.get("RAOUL_NOTES", str(HERE / "notes.json")))  # optional: [{"text": ..}] read aloud on request
 ROTATE = int(os.environ.get("RAOUL_ROTATE", "270"))  # degrees anticlockwise for pictures
+LATE_SECONDS, REACT_EVERY = 25, 90  # a request left waiting; no two remarks of a kind closer than this
 WAKE = re.compile(r"^\W*(?:(?:hey|ok|okay|salut|dis)\W+)?(?:raoul|raul|rahul|raoule|raould|raoult)\b\W*", re.I)
 TEST = os.environ.get("RAOUL_TEST") == "1"  # enables /inject and logs what is spoken
 LEDS = {"off": (0, 0, 0), "live": (40, 0, 0), "think": (30, 18, 0), "talk": (0, 8, 40), "ready": (0, 4, 1),
@@ -377,11 +380,8 @@ class Voice:
                                     cpu_threads=8)
         self.tts = {lang: PiperVoice.load(HERE / "voices" / f"{name}.onnx")
                     for lang, name in (("en", "en_US-ryan-medium"), ("fr", "fr_FR-upmc-medium"))}
-        # both voices are mice: spoken slower by PITCH and then played that much faster
-        self.pitch = {"en": 1.45, "fr": 1.45}
-        self.config = {lang: SynthesisConfig(length_scale=p) for lang, p in self.pitch.items()}
-        self.config["fr"].speaker_id = self.tts["fr"].config.speaker_id_map["pierre"]
-        self.config["en"].length_scale *= 1.3  # English is spoken more slowly
+        self.make_config = SynthesisConfig
+        self.wear("raoul")
         self.lang = os.environ.get("RAOUL_LANG", "fr")  # what he listens for; switched by voice
 
     def transcribe(self, pcm):
@@ -403,6 +403,15 @@ class Voice:
         # one language at a time: guessing it would double the time and garble short phrases
         segs, _ = self.stt.transcribe(audio, language=self.lang, **options)
         return " ".join(s.text.strip() for s in segs if s.no_speech_prob < 0.6).strip()
+
+    def wear(self, key):
+        """Small creatures speak higher: said slower by `pitch`, then played that much faster."""
+        who = characters.CAST[key]
+        pitch = {"en": who["pitch"], "fr": who["pitch"]}
+        config = {lang: self.make_config(length_scale=who["pitch"] * who["slow"]) for lang in pitch}
+        config["fr"].speaker_id = self.tts["fr"].config.speaker_id_map["pierre"]
+        config["en"].length_scale *= 1.3  # English is spoken more slowly
+        self.pitch, self.config = pitch, config
 
     def synth(self, text, lang=None):
         lang = lang if lang in self.tts else language_of(text, self.lang)
@@ -476,7 +485,7 @@ class Hub:
             self.board.send("F", msg.encode()[:600])
             self.last_face = msg
             led = {"listen": "live", "turn": "live", "look": "live", "think": "think", "speak": "talk",
-                   "ask": "ask", "muted": "off", "sleep": "off"}.get(state, "ready")
+                   "ask": "ask", "approve": "ask", "muted": "off", "sleep": "off"}.get(state, "ready")
             self.board.send("L", bytes(LEDS[led]))
 
     def show_for(self, seconds, state, title="", body=""):
@@ -632,6 +641,13 @@ class Hub:
                 threading.Thread(target=self.say, args=(reply,), daemon=True).start()
         if finished:
             self.chime("done")
+            self.react("done")
+        if name == "PostToolUseFailure":
+            self.react("oops")
+        if name == "Notification" and "permission" in str(e.get("message", "")).lower():
+            timer = threading.Timer(LATE_SECONDS, self.still_waiting, (sid,))
+            timer.daemon = True
+            timer.start()
         self.render()
 
     # ---- permission requests
@@ -755,7 +771,7 @@ class Hub:
                 self.chime("ask")
                 with self.state_lock:
                     if button:
-                        self.face("ask", "Photo?" if camera else f"{tool}?"[:18], shown,
+                        self.face("approve", "Photo?" if camera else f"{tool}?"[:18], shown,
                                   f"{folder[:10]}: 2x=yes hold=no", ASK_SECONDS, force=True)
                     else:
                         self.face("ask", "Look here", f"{tool} needs you at the keyboard", force=True)
@@ -825,7 +841,7 @@ class Hub:
             self.follow_until = 0
             self.poke()
             try:
-                self.face("speak", "Raoul", chunks[0])
+                self.face("speak", characters.CAST[self.character]["name"], chunks[0])
                 self.stream(pcm, pages)
             finally:
                 self.mute_until = time.time() + 0.35
@@ -915,7 +931,7 @@ class Hub:
         """Match speech against the choices: by words, or by number."""
         c = self.choice
         norm = lambda s: " ".join(re.findall(r"[a-z0-9]+", ascii_text(s).lower()))
-        said = norm(WAKE.sub("", text))
+        said = norm(characters.wake_pattern(self.character).sub("", text))
         numbers = [("one", "first", "un", "premier", "premiere", "1"), ("two", "second", "deux", "deuxieme", "2"),
                    ("three", "third", "trois", "troisieme", "3"), ("four", "fourth", "quatre", "4"),
                    ("five", "cinq", "5"), ("six", "6")]
@@ -927,6 +943,82 @@ class Hub:
                 c["event"].set()
                 return True
         return False
+
+    # ---- who is on the screen
+    character = "raoul"
+    sent_look = (None, 0.0)  # what was last sent to the board, and when
+
+    def wear(self, key):
+        self.character = key
+        if hasattr(self.voice, "wear"):
+            self.voice.wear(key)
+
+    def set_character(self, key):
+        self.wear(key)
+        self.save_settings()
+        self.sent_look = (None, 0.0)
+        name, fr = characters.CAST[key]["name"], self.voice.lang == "fr"
+        print("character:", key, flush=True)
+        self.say(f"C'est moi, {name}." if fr else f"{name} here.", follow=False)
+
+    def wake_match(self, text):
+        return characters.wake_pattern(self.character).match(text)
+
+    def dress(self):
+        """Send the look to a board that wears another one. Old firmware reports none, and is left alone."""
+        worn = re.search(r" char=([0-9a-f]+)", self.board.status)
+        if not worn or self.ask or self.choice or self.talking.is_set():
+            return
+        key = self.character
+        want = characters.board_id(key)
+        if worn[1] == want or (self.sent_look[0] == want and time.time() - self.sent_look[1] < 120):
+            return
+        self.sent_look = (want, time.time())
+
+        def send():
+            data = characters.package(key) or b""
+            try:
+                with self.io_lock:
+                    if data:
+                        self.show_for(90, "think", characters.CAST[key]["name"], "getting ready...")
+                    for off in range(0, max(len(data), 1), 4096):
+                        self.board.send("C", struct.pack("<II", off, len(data)) + data[off:off + 4096])
+                    print(f"look sent: {key}, {len(data) // 1024} KB", flush=True)
+            except RuntimeError as e:
+                print("the look did not get through:", e, flush=True)
+            finally:
+                self.override = None
+
+        threading.Thread(target=send, daemon=True).start()
+
+    reacted = {}
+
+    def react(self, kind, wait=False):
+        """A line of its own for some characters. Never over a question, and not again for a while."""
+        line = characters.CAST[self.character].get(kind)
+        if not line or self.ask or self.choice or time.time() - self.reacted.get(kind, 0) < REACT_EVERY:
+            return
+        self.reacted = {**self.reacted, kind: time.time()}
+        text = line[1 if self.voice.lang == "fr" else 0]
+        if wait:
+            self.say(text, self.voice.lang, follow=False)
+        else:
+            threading.Thread(target=self.say, args=(text, self.voice.lang), kwargs={"follow": False}, daemon=True).start()
+
+    def still_waiting(self, sid):
+        with self.state_lock:
+            waiting = self.work.get(sid, {}).get("state") == "ask"
+        if waiting:
+            self.react("late")
+
+    last_heard = ("", 0.0)
+
+    def heard_again(self, text):
+        """The same words twice in a few minutes."""
+        said = characters.plain(text)
+        again = bool(said) and said == self.last_heard[0] and time.time() - self.last_heard[1] < 180
+        self.last_heard = (said, time.time())
+        return again
 
     # ---- things Raoul answers by himself
     def local_command(self, text):
@@ -940,6 +1032,11 @@ class Hub:
             self.send_settings()
             self.say("Okay, I'm listening in English." if self.voice.lang == "en" else "D'accord, je t'écoute en français.",
                      self.voice.lang)
+        elif characters.asked_for(text):
+            self.set_character(characters.asked_for(text))
+        elif re.fullmatch(r"(who can you (be|become)|which characters.*|quels personnages.*|qui peux tu (etre|devenir))", characters.plain(text)):
+            names = ", ".join(c["name"] for c in characters.CAST.values())
+            self.say(f"Je peux être {names}." if fr else f"I can be {names}.")
         elif re.fullmatch(r"(what time is it|what's the time|quelle heure est.?il|il est quelle heure)", t):
             self.say(f"Il est {time.strftime('%H heures %M')}." if fr else f"It is {time.strftime('%H:%M')}.")
         elif re.fullmatch(r"(stop|quiet|shut up|tais[- ]toi|silence|chut)", t):
@@ -990,17 +1087,24 @@ class Hub:
         else:
             self.brightness = new
         self.send_settings()
-        SETTINGS.write_text(json.dumps({"volume": round(self.volume * 100), "brightness": self.brightness}))
+        self.save_settings()
         if new == now and to in ("up", "down"):
             word = ("maximum" if to == "up" else "minimum")
             return self.say(f"C'est d\u00e9j\u00e0 au {word}." if fr else f"Already at the {word}.", follow=False)
         name = ("Volume" if what == "volume" else "Luminosit\u00e9") if fr else what.capitalize()
         self.say(f"{name} \u00e0 {new} pour cent." if fr else f"{name} {new} percent.", follow=False)
 
+    def save_settings(self):
+        SETTINGS.write_text(json.dumps({"volume": round(self.volume * 100), "brightness": self.brightness,
+                                        "character": self.character, "muted": self.muted}))
+
     def load_settings(self):
         try:
             saved = json.loads(SETTINGS.read_text())
+            self.muted = bool(saved.get("muted"))
             self.volume, self.brightness = saved["volume"] / 100, saved["brightness"]
+            if saved.get("character") in characters.CAST:
+                self.wear(saved["character"])
         except (OSError, ValueError, KeyError):
             pass
 
@@ -1060,6 +1164,7 @@ class Hub:
 
     def set_muted(self, muted):
         self.muted, self.follow_until, self.override = muted, 0, None
+        self.save_settings()  # a restart must not open a microphone that was off
         self.chime("mute" if muted else "wake")
         self.render()
 
@@ -1214,7 +1319,7 @@ class Hub:
                 self.choice["answer"] = text
                 self.choice["event"].set()
             return self.show_choice()
-        m = WAKE.match(text)
+        m = self.wake_match(text)
         if need_wake and not m:
             return self.render()  # not for us: dropped, never stored or printed
         text = text[m.end():].strip() if m else text
@@ -1227,6 +1332,8 @@ class Hub:
         self.override = None
         if self.local_command(text):
             return
+        if self.heard_again(text):
+            self.react("again", wait=True)
         target = self.route(text)
         print(f"heard -> {target}: {text}", flush=True)
         if target == "nobody":
@@ -1247,6 +1354,7 @@ class Hub:
                     self.last_face = None  # redraw when the board is back
                     continue
                 self.expire()
+                self.dress()
                 self.render()
             except RuntimeError:
                 self.last_face = None
@@ -1280,6 +1388,14 @@ def make_handler(hub, token):
                     hub.mirror(a)  # first: it must not depend on this board being there
                     hub.event(a)
                     return self.reply({"ok": True})
+                if self.path == "/character":
+                    key = str(a.get("name") or "").lower()
+                    if key in characters.CAST:
+                        threading.Thread(target=hub.set_character, args=(key,), daemon=True).start()
+                    elif key:
+                        return self.reply({"error": "unknown character: " + ", ".join(characters.CAST)}, 400)
+                    return self.reply({"character": key or hub.character,
+                                       "all": {k: c["about"] for k, c in characters.CAST.items()}})
                 if self.path == "/approve":
                     hub.approve = bool(a.get("on"))
                     return self.reply({"on": hub.approve})
@@ -1316,7 +1432,8 @@ def make_handler(hub, token):
                     except queue.Empty:
                         text = None
                     s["seen"] = time.time()
-                    return self.reply({"text": text})
+                    return self.reply({"text": text, "character": hub.character,
+                                       "manner": characters.manner(hub.character)})
                 if self.path == "/choose":
                     hub.owed.pop(a.get("name"), None)
                     return self.reply({"answer": hub.choose(a["question"], a["options"], a.get("lang"))})

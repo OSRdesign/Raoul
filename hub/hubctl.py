@@ -1,4 +1,5 @@
 """Control the hub:  hubctl.py start | quit | status | screen | link | approve on|off
+    hubctl.py character [NAME] [--core2]    who is on the screen; without a name, lists them
     hubctl.py server HOST    use the hub installed on that machine (an ssh host), see deploy/install-server.sh
     hubctl.py server --off   run the hub on this PC again"""
 import json, os, pathlib, signal, socket, subprocess, sys, time, urllib.request
@@ -6,8 +7,8 @@ import json, os, pathlib, signal, socket, subprocess, sys, time, urllib.request
 HERE = pathlib.Path(__file__).parent
 
 
-def post(path, body=None, timeout=10):
-    req = urllib.request.Request("http://127.0.0.1:8765" + path, json.dumps(body or {}).encode(),
+def post(path, body=None, timeout=10, port=8765):
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", json.dumps(body or {}).encode(),
                                  {"X-Raoul-Token": (HERE / "token").read_text()})
     with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=timeout) as r:
         return json.load(r)
@@ -51,7 +52,7 @@ def start_remote():
     if not running():
         tunnel = subprocess.Popen(
             ["ssh", "-N", "-o", "BatchMode=yes", "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=15",
-             "-L", "127.0.0.1:8765:127.0.0.1:8765", REMOTE], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+             "-L", "127.0.0.1:8765:127.0.0.1:8765", "-L", "127.0.0.1:8767:127.0.0.1:8767", REMOTE], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL, creationflags=0x08000000 | 0x00000200)
         (HERE / "tunnel.pid").write_text(str(tunnel.pid))
     for _ in range(40):
@@ -116,6 +117,12 @@ if __name__ == "__main__":
         post("/quit")
         time.sleep(1.5)
         print("still running" if running() else "stopped")
+    elif cmd == "character":
+        names = [x for x in sys.argv[2:] if not x.startswith("--")]
+        r = post("/character", {"name": names[0] if names else ""}, port=8767 if "--core2" in sys.argv else 8765)
+        print("now:", r["character"])
+        for key, about in r["all"].items():
+            print(f"  {key:8} {about}")
     elif cmd == "link":
         s = post("/status")
         print(s["link"] or "board not reachable", "|", s["device"])

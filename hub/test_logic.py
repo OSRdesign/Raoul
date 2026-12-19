@@ -343,5 +343,62 @@ check("the other one off: said so", "not there" in voice.said[-1])
 voice.said.clear()
 check("a message received is said aloud", hub.receive_message("on mange") and (time.sleep(3) or voice.said == ["on mange"]))
 
+# ---- characters
+import struct, zlib
+import characters
+for said, key in [("become Bip", "bip"), ("deviens Hulotte", "hulotte"), ("sois Sergent Pik !", "pik"),
+                  ("transforme-toi en Grognon", "grognon"), ("change into Fantine", "fantine"), ("redeviens Raoul", "raoul")]:
+    check(f"asked for: {said}", characters.asked_for(said) == key)
+for said in ["be quiet", "switch to plane", "sois plus taquin", "become a doctor", "deviens le meilleur"]:
+    check(f"not a character: {said}", characters.asked_for(said) is None)
+for key in characters.CAST:
+    blob = characters.package(key)
+    if blob:
+        magic, size, crc = struct.unpack_from("<4sII", blob)
+        check(f"{key}: package is whole", magic == b"RCH1" and size == len(blob) - 16 and crc == zlib.crc32(blob[16:])
+              and blob[16:18] == bytes((16, 8)) and size + 16 <= 0x360000)
+check("Raoul is the built-in one", characters.package("raoul") is None and characters.board_id("raoul") == "0")
+board.status = "raoul 3 up=5 char=0"
+voice.said.clear()
+check("become Bip: said and saved", hub.local_command("become Bip") and voice.said == ["Bip here."] and
+      '"character": "bip"' in H.SETTINGS.read_text())
+check("Bip answers to his name, and to Raoul", all(hub.wake_match(t) for t in ("Bip, what time is it", "Raoul, hello")))
+check("Raoul does not answer to Bip's words", not characters.wake_pattern("raoul").match("Bip, hello"))
+board.sent.clear()
+hub.dress()
+time.sleep(1.5)
+chunks = [d for k, d in board.sent if k == "C"]
+check("the look is sent to the board", chunks and b"".join(c[8:] for c in chunks) == characters.package("bip"))
+board.sent.clear()
+hub.dress()
+time.sleep(0.3)
+check("and not again while the board still says the old one", not [1 for k, _ in board.sent if k == "C"])
+board.status, hub.sent_look = "raoul 3 up=5 char=0", (None, 0.0)
+hub.local_command("redeviens Raoul")
+board.status, board.sent[:] = "raoul 3 up=9 char=" + characters.board_id("bip"), []
+hub.dress()
+time.sleep(0.5)
+check("back to Raoul: the board is told to drop the other", [d for k, d in board.sent if k == "C"] == [struct.pack("<II", 0, 0)])
+board.status = "raoul 3 up=9"
+board.sent.clear()
+hub.dress()
+check("old firmware is left alone", not board.sent)
+hub.wear("fantine")
+hub.reacted = {}
+voice.said.clear()
+hub.react("oops", wait=True)
+hub.react("oops", wait=True)
+check("a remark, once", voice.said == ["Oh, tragedy!"])
+hub.wear("raoul")
+voice.said.clear()
+hub.react("oops", wait=True)
+check("Raoul keeps quiet", voice.said == [])
+hub.set_muted(True)
+hub.muted = False
+hub.load_settings()
+check("muted stays muted after a restart", hub.muted)
+hub.set_muted(False)
+check("heard again", not hub.heard_again("run the tests") and hub.heard_again("Run the tests."))
+
 print("FAILED:" if failures else "all passed", failures or "")
 hub.quit.set()

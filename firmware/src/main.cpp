@@ -296,6 +296,7 @@ static void handle(char type, uint8_t *buf, uint32_t len, int from) {
   switch (type) {
     case 'P': queueAudio(buf, len); break;
     case 'U': update(buf, len, from); break;
+    case 'C': if (charFrame(buf, len)) uiRedress(); break;
     case 'Q': ringFlush = true; break;
     case 'V': uiSettings(buf, len); break;
     case 'F': uiFace((char *)buf); break;
@@ -309,9 +310,9 @@ static void handle(char type, uint8_t *buf, uint32_t len, int from) {
       char s[192], pins[64];
       probePins(pins, sizeof(pins));
       bool up = WiFi.status() == WL_CONNECTED;
-      int n = snprintf(s, sizeof(s), "raoul 3 played=%u junk=%u wifi=%s rssi=%d up=%lu reset=%d%s", played, junk,
+      int n = snprintf(s, sizeof(s), "raoul 3 played=%u junk=%u wifi=%s rssi=%d up=%lu reset=%d char=%x%s", played, junk,
                        up ? WiFi.localIP().toString().c_str() : wifiSsid.length() ? "joining" : "off",
-                       up ? (int)WiFi.RSSI() : 0, millis() / 1000, (int)esp_reset_reason(), pins);
+                       up ? (int)WiFi.RSSI() : 0, millis() / 1000, (int)esp_reset_reason(), (unsigned)charId, pins);
       sendFrame('H', (const uint8_t *)s, n, from);
       break;
     }

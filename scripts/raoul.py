@@ -87,6 +87,7 @@ def install(args):
     for f in (ROOT / "hub").iterdir():
         if f.is_file() and (f.suffix in (".py", ".cmd") or f.name in ("requirements.txt", "alerts.example.json")):
             shutil.copy(f, HUB / f.name)
+    shutil.copytree(ROOT / "hub" / "characters", HUB / "characters", dirs_exist_ok=True)
     if "--lang" in args:
         (HUB / "raoul.env").write_text(f"RAOUL_LANG={args[args.index('--lang') + 1]}\n")
     print("[2/4] Python packages (a few minutes the first time)")
@@ -152,6 +153,7 @@ def server(args):
                     info = tarfile.TarInfo(f"{folder}/{f.name}")
                     info.size = len(data)
                     tar.addfile(info, io.BytesIO(data))
+        tar.add(ROOT / "hub" / "characters", "hub/characters")
     ssh = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host]
     run(*ssh, "rm -rf ~/raoul-src && mkdir -p ~/raoul-src && tar -xzf - -C ~/raoul-src", input=pack.getvalue())
     run(*ssh, "bash -lc 'bash ~/raoul-src/deploy/install-server.sh " + " ".join(flags) + "'")

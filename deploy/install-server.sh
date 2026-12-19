@@ -24,6 +24,7 @@ command -v claude >/dev/null || echo "NOTE: install Claude Code on this machine 
 
 mkdir -p "$dir/voices"
 cp "$src"/hub/*.py "$src"/hub/requirements.txt "$src"/hub/alerts.example.json "$dir/"
+mkdir -p "$dir/characters" && cp "$src"/hub/characters/*.bin.z "$dir/characters/"
 cd "$dir"
 echo "[1/4] Python packages"
 if command -v uv >/dev/null; then

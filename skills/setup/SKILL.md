@@ -5,7 +5,7 @@ disable-model-invocation: true
 ---
 
 Set Raoul up with the user, from start to finish, inside this conversation. Extra words after the command
-(`wifi`, `flash`, `server`, `ha`, `approve`, `uninstall`...) mean: do only that part. Words: $ARGUMENTS
+(`wifi`, `flash`, `server`, `ha`, `approve`, `character`, `uninstall`...) mean: do only that part. Words: $ARGUMENTS
 
 The helper is `python "${CLAUDE_PLUGIN_ROOT}/scripts/raoul.py"` (called RAOUL below). Read
 `${CLAUDE_PLUGIN_ROOT}/docs/manual.html` when something fails or the user asks for detail.
@@ -45,7 +45,11 @@ The helper is `python "${CLAUDE_PLUGIN_ROOT}/scripts/raoul.py"` (called RAOUL be
 8. Ask whether say, show, listen and ask may run without a prompt: `RAOUL allow`.
 9. Ask whether the board may approve requests (anyone who can touch it can approve; only what is fully visible):
    `python ~/.raoul/hub/hubctl.py approve on`, with the hub running.
-10. Test together: `python ~/.raoul/hub/hubctl.py start` (tell them the microphone is now on), then `say` a greeting
+10. Ask who should be on the screen, with one line each: Raoul (cheerful), Bip (precise and dry), Hulotte (calm and
+    wise), Grognon (sarcastic cat), Sergent Pik (drill coach), Fantine (drama queen). With the hub running:
+    `python ~/.raoul/hub/hubctl.py character NAME` (`raoul bip hulotte grognon pik fantine`; add `--core2` for the Core2
+    behind a server). The board takes 30 to 45 s to change. By voice, any time: "become Bip", "deviens Hulotte".
+11. Test together: `python ~/.raoul/hub/hubctl.py start` (tell them the microphone is now on), then `say` a greeting
     with the Raoul tools. If there are no Raoul tools, ask them to run `/reload-plugins` or restart the session.
     End by telling them: `/raoul:talk` to talk, `/raoul:off` to switch him off.
 

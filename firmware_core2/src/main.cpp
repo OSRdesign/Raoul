@@ -285,6 +285,7 @@ static void handle(char type, uint8_t *buf, uint32_t len, int from) {
   switch (type) {
     case 'P': queueAudio(buf, len); break;
     case 'U': update(buf, len, from); break;
+    case 'C': if (charFrame(buf, len)) uiRedress(); break;
     case 'Q': ringFlush = true; break;
     case 'V': uiSettings(buf, len); break;
     case 'F': uiFace((char *)buf); break;
@@ -304,9 +305,9 @@ static void handle(char type, uint8_t *buf, uint32_t len, int from) {
         charging = M5.Power.isCharging() == m5::Power_Class::is_charging;
       }
       bool up = WiFi.status() == WL_CONNECTED;
-      int n = snprintf(s, sizeof(s), "raoul 3 played=%u junk=%u wifi=%s rssi=%d up=%lu reset=%d board=core2 bat=%d chg=%d",
+      int n = snprintf(s, sizeof(s), "raoul 3 played=%u junk=%u wifi=%s rssi=%d up=%lu reset=%d board=core2 bat=%d chg=%d char=%x",
                        played, junk, up ? WiFi.localIP().toString().c_str() : wifiSsid.length() ? "joining" : "off",
-                       up ? (int)WiFi.RSSI() : 0, millis() / 1000, (int)esp_reset_reason(), level, charging);
+                       up ? (int)WiFi.RSSI() : 0, millis() / 1000, (int)esp_reset_reason(), level, charging, (unsigned)charId);
       sendFrame('H', (const uint8_t *)s, n, from);
       break;
     }

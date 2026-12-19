@@ -31,6 +31,8 @@ static const Look LOOKS[] = {
     {"read", ANIM_READ, 200, 0x5AA9FF, RING_OFF},      {"search", ANIM_SEARCH, 150, 0x5AA9FF, RING_OFF},
     {"run", ANIM_RUN, 90, 0x5ADC78, RING_OFF},         {"web", ANIM_WEB, 150, 0x5AA9FF, RING_OFF},
     {"agents", ANIM_AGENTS, 150, 0xDE7C5A, RING_OFF},  {"ask", ANIM_ASK, 130, 0xFFD640, RING_COUNT},
+    {"approve", ANIM_THINK, 180, 0xFFD640, RING_COUNT},  // a permission: calm, whoever is worn
+   
     {"done", ANIM_DONE, 100, 0x5ADC78, RING_SOFT},     {"oops", ANIM_OOPS, 140, 0xFF5050, RING_OFF},
     {"listen", ANIM_LISTEN, 140, 0xFF5050, RING_LEVEL}, {"turn", ANIM_LISTEN, 180, 0xFFA040, RING_LEVEL},
     {"speak", ANIM_SPEAK, 0, 0x5AA9FF, RING_SOFT},     {"look", ANIM_LOOK, 180, 0xFF5050, RING_SPIN},
@@ -61,20 +63,22 @@ static void flushCb(lv_disp_drv_t *drv, const lv_area_t *a, lv_color_t *px) {
   lv_disp_flush_ready(drv);
 }
 
+#include "chars.h"
+
 // Unpack one animation's 8 frames from flash into PSRAM.
 static void loadAnim(int anim) {
   if (anim == loadedAnim) return;
   loadedAnim = anim;
   shownFrame = -1;
   uint16_t size;
-  memcpy(&size, mascotStart + 2, 2);
+  memcpy(&size, mascotData + 2, 2);
   const size_t bytes = size * size * 3;
   for (int f = 0; f < 8; f++) {
     uint32_t from, to;
-    memcpy(&from, mascotStart + 4 + 4 * (anim * 8 + f), 4);
-    memcpy(&to, mascotStart + 4 + 4 * (anim * 8 + f + 1), 4);
+    memcpy(&from, mascotData + 4 + 4 * (anim * 8 + f), 4);
+    memcpy(&to, mascotData + 4 + 4 * (anim * 8 + f + 1), 4);
     uint8_t *out = frameMem + f * bytes, *end = out + bytes;
-    for (const uint8_t *r = mascotStart + from; r < mascotStart + to; r += 4)
+    for (const uint8_t *r = mascotData + from; r < mascotData + to; r += 4)
       for (int i = 0; i < r[0] && out < end; i++, out += 3) memcpy(out, r + 1, 3);
     frames[f].header.always_zero = 0;
     frames[f].header.cf = LV_IMG_CF_TRUE_COLOR_ALPHA;
@@ -401,8 +405,9 @@ static void uiBegin() {
     lv_obj_set_style_bg_opa(s, LV_OPA_COVER, 0);
     lv_obj_set_y(s, -20);
   }
+  charLoad();
   loadAnim(ANIM_WAVE);
-  look = &LOOKS[16];
+  look = &LOOKS[17];
   lv_label_set_text(titleText, "Raoul");
   lv_label_set_text(bodyText, "en attente du hub");
 }
@@ -429,7 +434,7 @@ static void uiFace(char *msg) {
   if (changed) {
     stateSince = millis();
     loadAnim(look->anim);
-    if (!strcmp(look->state, "done") || !strcmp(look->state, "party")) confetti();
+    if (!strcmp(look->state, "party") || (!strcmp(look->state, "done") && !(charFlags & CHAR_NO_CONFETTI))) confetti();
   }
   bool photo = !strcmp(look->state, "photo");
   lv_obj_t *hide[] = {mascot, ringObj, titleText, bodyText};
@@ -480,6 +485,12 @@ static void uiPhoto(const uint8_t *buf, uint32_t len) {
   }
 }
 
+// the look changed: unpack the current animation again
+static void uiRedress() {
+  loadedAnim = -1;
+  loadAnim(look->anim);
+}
+
 static void uiTick() {
   static uint32_t lastRing = 0;
   uint32_t now = millis(), t = now - stateSince;
@@ -493,7 +504,7 @@ static void uiTick() {
     }
     frame = constrain(mouthNow, 0, 7);
   } else {
-    frame = (t / look->ms) % 8;
+    frame = (t / (look->ms * charPace / 100)) % 8;
   }
   if (frame != shownFrame) {
     shownFrame = frame;
