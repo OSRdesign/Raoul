@@ -475,6 +475,11 @@ class Hub:
             top = s["name"] if s else time.strftime("%H:%M")
         lang = getattr(self.voice, "lang", "en") if hasattr(self, "voice") else "en"
         title, body, top = (on_screen(x, lang) for x in (title, body, top))
+        # whoever is worn goes by their own name: in titles, and in his own prompts (never in what is being said)
+        name = characters.CAST[self.character]["name"]
+        title = str(title).replace("Raoul", name)
+        if state in ("idle", "sleep", "listen", "turn", "wave"):
+            body = str(body).replace("Raoul", name)
         title = screen_text(title)
         lines = []
         for para in screen_text(body).split("\n"):
@@ -499,7 +504,7 @@ class Hub:
             if self.ask or self.choice or self.talking.is_set():
                 return
             if now < self.follow_until:
-                return self.face("turn", "Your turn", "just talk")
+                return self.face("turn", "Raoul", "just talk")
             if self.override and now < self.override[3]:
                 state, title, body = self.override[:3]
                 return self.face(state, title, body)
@@ -841,7 +846,7 @@ class Hub:
             self.follow_until = 0
             self.poke()
             try:
-                self.face("speak", characters.CAST[self.character]["name"], chunks[0])
+                self.face("speak", "Raoul", chunks[0])
                 self.stream(pcm, pages)
             finally:
                 self.mute_until = time.time() + 0.35
@@ -1237,7 +1242,7 @@ class Hub:
                         self.stop_talking.set()
                         self.follow_until = 0
                         self.poke()
-                        self.face("listen", "Listening", "release to send")
+                        self.face("listen", "Raoul", "release to send")
                 if clicks and not down_at and now - click_at > 0.4:
                     n, clicks = clicks, 0
                     self.gesture(n, False, first)
@@ -1287,7 +1292,7 @@ class Hub:
                         recording, clip, quiet = True, bytearray(b"".join(pre)), 0
                         if time.time() < self.follow_until:
                             self.follow_until = time.time() + 30  # do not expire while you speak
-                            self.face("listen", "Listening", "")
+                            self.face("listen", "Raoul", "Listening")
                 else:
                     clip += chunk
                     quiet = 0 if voiced else quiet + 1

@@ -398,6 +398,21 @@ hub.muted = False
 hub.load_settings()
 check("muted stays muted after a restart", hub.muted)
 hub.set_muted(False)
+def last_face():
+    return [d.decode() for k, d in board.sent if k == "F"][-1].split("\t")
+
+hub.wear("bip")
+voice.lang = "en"
+for state, body in (("speak", "Raoul is one of them"), ("listen", "Listening"), ("turn", "just talk"), ("sleep", "say Raoul to wake me")):
+    hub.face(state, "Zzz" if state == "sleep" else "Raoul", body, force=True)
+    shown = last_face()
+    check(f"{state}: under the character's name", shown[1] == ("Zzz" if state == "sleep" else "Bip"))
+    check(f"{state}: text", shown[2].replace("\n", " ") == body.replace("Raoul", "Bip" if state == "sleep" else "Raoul"))
+board.sent.clear()
+hub.say("one two three four five six seven eight nine ten eleven twelve thirteen fourteen", "en", follow=False)
+titles = {d.decode().split("\t")[1] for k, d in board.sent if k == "F" and d.startswith(b"speak")}
+check("every subtitle page keeps the name", titles == {"Bip"})
+hub.wear("raoul")
 check("heard again", not hub.heard_again("run the tests") and hub.heard_again("Run the tests."))
 
 print("FAILED:" if failures else "all passed", failures or "")
