@@ -171,10 +171,16 @@ def signature(name):
     elif name == "hoot":  # Hulotte: hoo... hoo-ooo
         parts = [_tone(0.22, [430, 450, 420], (1, 0.3, 0.08), 0.05, 0.1), silence(0.16),
                  _tone(0.6, [430, 465, 440, 380], (1, 0.3, 0.08), 0.07, 0.25)]
-    elif name == "meow":  # Grognon: one flat, unimpressed "mrow", falling at the end
-        y = _voiced(0.62, [390, 440, 430, 400, 310], [([450, 800, 950, 750, 500], 190, 1.0),
-                                                      ([1100, 2300, 1900, 1250, 850], 260, 0.7), ([3000, 3000], 500, 0.15)])
-        parts = [y * _shape(len(y), 0.1, 0.2)]
+    elif name == "meow":  # Grognon: a low, unimpressed "mrrrow" with a growl in the middle, falling at the end
+        y = _voiced(0.9, [300, 345, 340, 330, 320, 230], [([430, 720, 850, 700, 450], 180, 1.0),
+                                                          ([1000, 1900, 1600, 1100, 750], 250, 0.7), ([2700, 2700], 500, 0.15)])
+        t = np.arange(len(y)) / RATE
+        middle = np.exp(-(((t - 0.45) / 0.17) ** 2))  # where the "grrr" is
+        rattle = np.abs(np.sin(np.pi * 27 * t + 0.6 * np.sin(2 * np.pi * 7 * t))) ** 3  # 27 rolls a second
+        rough = np.random.default_rng(11).standard_normal(len(y) + 6)
+        rough = np.convolve(rough, np.ones(7) / 7, "valid")
+        growl = y * (1 - 0.9 * middle * (1 - rattle)) + 0.35 * np.std(y) * middle * rattle * rough / np.std(rough)
+        parts = [growl * _shape(len(y), 0.1, 0.28)]
     elif name == "whistle":  # Sergent Pik: the pea rattles
         blast = lambda s: _tone(s, [2500, 2560], (1, 0.15), 0.01, 0.03) * (0.6 + 0.4 * np.sin(2 * np.pi * 38 * np.arange(int(s * RATE)) / RATE))
         parts = [blast(0.14), silence(0.08), blast(0.42)]
