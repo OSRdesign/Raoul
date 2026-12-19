@@ -10,6 +10,9 @@ watch what it is doing and approve a command from across the desk.
 
 ![Raoul on a LAFVIN ESP32-S3 board and on an M5Stack Core2](docs/img/hero.png)
 
+> **Early release.** Tested from scratch on the LAFVIN board with one Windows PC. The Core2 image, the web flasher and a
+> fresh server installation (with Wi-Fi and Home Assistant) have not been tested from scratch yet. Reports are welcome.
+
 ## What he does
 
 * **Voice chat with Claude Code**: say "Raoul, ..." and the session answers aloud. French or English.
