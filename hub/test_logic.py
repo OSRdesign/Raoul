@@ -360,7 +360,7 @@ for key in characters.CAST:
 check("Raoul is the built-in one", characters.package("raoul") is None and characters.board_id("raoul") == "0")
 board.status = "raoul 3 up=5 char=0"
 voice.said.clear()
-check("become Bip: said and saved", hub.local_command("become Bip") and voice.said == ["[beep] Bip here."] and
+check("become Bip: said and saved", hub.local_command("become Bip") and voice.said == ["Changing, give me half a minute."] and
       '"character": "bip"' in H.SETTINGS.read_text())
 check("Bip answers to his name, and to Raoul", all(hub.wake_match(t) for t in ("Bip, what time is it", "Raoul, hello")))
 check("Raoul does not answer to Bip's words", not characters.wake_pattern("raoul").match("Bip, hello"))
@@ -368,6 +368,7 @@ board.sent.clear()
 hub.dress()
 time.sleep(1.5)
 chunks = [d for k, d in board.sent if k == "C"]
+check("Bip introduces itself once its face has arrived", voice.said[-1] == "[beep] Bip here." and hub.arriving is None)
 check("the look is sent to the board", chunks and b"".join(c[8:] for c in chunks) == characters.package("bip"))
 board.sent.clear()
 hub.dress()
@@ -470,6 +471,21 @@ for key, said in (("raoul", "Bob, what time is it"), ("hulotte", "Hey Owly, hell
 check("English names in English only", [characters.name_of(k, "en") for k in characters.CAST] ==
       ["Bob", "Bip", "Owly", "Grumpy", "Sergeant Pik", "Hoola"] and characters.name_of("raoul", "fr") == "Raoul")
 check("Claude is told both names", "Owly" in characters.manner("hulotte") and "Hulotte" in characters.manner("hulotte"))
+for said, key in (("Become Ula.", "hulotte"), ("become holy", "hulotte"), ("Yeah, become holy.", "hulotte"),
+                  ("Il devient Raoul.", "raoul"), ("can you become Grumpy please", "grognon"), ("deviens Hulote", "hulotte")):
+    check(f"a switch as it was heard: {said}", characters.asked_for(said) == key)
+for said in ("be quiet", "sois gentil", "deviens plus taquin", "become more serious"):
+    check(f"not a switch: {said}", characters.asked_for(said) is None and not characters.unknown_name(said))
+check("an unclear name is caught here, not by Claude", characters.unknown_name("become Zorglub") and characters.unknown_name("devient"))
+status = board.status
+board.status, hub.arriving = status + " char=0", None
+voice.said.clear()
+hub.set_character("bip")
+check("a slow switch is announced, not pretended", voice.said == ["Changing, give me half a minute."] and hub.arriving == "bip")
+hub.set_character("bip")
+check("asked again meanwhile: nearly there", voice.said[-1] == "Nearly there, one moment.")
+board.status, hub.arriving = status, None
+hub.wear("raoul")
 check("heard again", not hub.heard_again("run the tests") and hub.heard_again("Run the tests."))
 
 print("FAILED:" if failures else "all passed", failures or "")

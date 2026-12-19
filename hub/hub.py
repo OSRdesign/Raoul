@@ -991,14 +991,28 @@ class Hub:
         if hasattr(self.voice, "wear"):
             self.voice.wear(key)
 
+    arriving = None  # whose look is on its way to the board; they introduce themselves once it is there
+
+    def introduce(self, key):
+        name, fr = characters.name_of(key, self.voice.lang), self.voice.lang == "fr"
+        sign = characters.CAST[key]["sign"]
+        self.say(f"[{sign}] C'est moi, {name}." if fr else f"[{sign}] {name} here.", follow=False)
+
     def set_character(self, key):
+        fr = self.voice.lang == "fr"
+        if key == self.arriving:
+            return self.say("J'arrive, encore un instant." if fr else "Nearly there, one moment.", follow=False)
+        worn = re.search(r" char=([0-9a-f]+)", self.board.status)
+        slow = bool(worn) and key != "raoul" and worn[1] != characters.board_id(key)
+        if slow:  # said by the one still on the screen
+            self.say("Je me change, une demi-minute." if fr else "Changing, give me half a minute.", follow=False)
+        self.arriving = key if slow else None
         self.wear(key)
         self.save_settings()
         self.sent_look = (None, 0.0)
-        name, fr = characters.name_of(key, self.voice.lang), self.voice.lang == "fr"
         print("character:", key, flush=True)
-        sign = characters.CAST[key]["sign"]
-        self.say(f"[{sign}] C'est moi, {name}." if fr else f"[{sign}] {name} here.", follow=False)
+        if not slow:
+            self.introduce(key)
 
     def wake_match(self, text):
         return characters.wake_pattern(self.character).match(text)
@@ -1025,6 +1039,10 @@ class Hub:
                     print(f"look sent: {key}, {len(data) // 1024} KB", flush=True)
             except RuntimeError as e:
                 print("the look did not get through:", e, flush=True)
+            else:
+                if self.arriving == key:
+                    self.arriving, self.override = None, None
+                    self.introduce(key)
             finally:
                 self.override = None
 
@@ -1073,6 +1091,9 @@ class Hub:
                      self.voice.lang)
         elif characters.asked_for(text):
             self.set_character(characters.asked_for(text))
+        elif characters.unknown_name(text):
+            names = ", ".join(characters.name_of(k, self.voice.lang) for k in characters.CAST)
+            self.say(f"Qui ça ? Je peux devenir {names}." if fr else f"Who? I can be {names}.", follow=False)
         elif re.fullmatch(r"(who can you (be|become)|which characters.*|quels personnages.*|qui peux tu (etre|devenir))", characters.plain(text)):
             names = ", ".join(characters.name_of(k, self.voice.lang) for k in characters.CAST)
             self.say(f"Je peux être {names}." if fr else f"I can be {names}.")

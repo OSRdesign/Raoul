@@ -8,6 +8,7 @@ the way a sentence ending in "!" is said, `habits` the (moment, share of the ans
 `pace` is the animation (percent of Raoul's frame time). Lines are (English, French) and may carry expression marks.
 """
 import pathlib
+import difflib
 import re
 import struct
 import unicodedata
@@ -75,18 +76,45 @@ def wake_pattern(key):
     return re.compile(r"^\W*(?:(?:hey|ok|okay|salut|dis)\W+)?(?:" + names + r")\b\W*", re.I)
 
 
+# what the speech model has written for a name after "become": too loose to wake on, safe after that word
+MISHEARD = {"raoul": "bobo|bop|rahoul|roule", "bip": "beep|bib|pip|vip", "hulotte": "holy|olly|ollie|ula|oly|howly|only|early",
+            "grognon": "grampy|groumpy|grenon|gronion", "pik": "pick|peak|pig|sergeant pig|sergeant peak",
+            "fantine": "ola|hola|oula|ula la|who la|fanta"}
+SWITCH = re.compile(r"(?:(?:yeah|yes|oui|ok|okay|hey|now|maintenant|alors|il|tu|can you|could you|peux tu|please) )*"
+                    r"(become|be|change into|turn into|switch character to|character|personnage|deviens|redeviens|devient|"
+                    r"sois|transforme toi en|change de personnage pour|mets)\b ?(?:(?:a|an|un|une|le|la) )?(.*?)"
+                    r"(?: (?:please|now|maintenant|s il te plait))?")
+ASKS_WHO = ("become", "change into", "turn into", "switch character to", "deviens", "redeviens", "devient",
+            "transforme toi en", "change de personnage pour")
+
+
+def _names(key):
+    who = CAST[key]
+    return [plain(n) for n in [who["name"], who.get("en", ""), key, *who["wake"].split("|"), *MISHEARD[key].split("|")] if n]
+
+
 def asked_for(text):
     """"become Bip", "deviens Hulotte", "redeviens Raoul": the key of the one asked for, or None."""
-    m = re.fullmatch(r"(?:become|be|change into|turn into|switch character to|character|personnage|deviens|redeviens|"
-                     r"devient|sois|transforme toi en|change de personnage pour|mets (?:le |la )?)\s*(?:a |an |un |une |le |la )?(.+)",
-                     plain(text))
-    if not m:
+    m = SWITCH.fullmatch(plain(text))
+    if not m or not m.group(2):
         return None
-    said = m.group(1)
-    for key, who in CAST.items():
-        if said in [plain(who["name"]), plain(who.get("en", "")), key] + [plain(w) for w in who["wake"].split("|") if w]:
+    said = m.group(2)
+    for key in CAST:
+        if said in _names(key):
             return key
-    return None
+    if m.group(1) not in ASKS_WHO:  # "be quiet", "sois gentil" are not about characters
+        return None
+    close = max(((difflib.SequenceMatcher(None, said, n).ratio(), key) for key in CAST for n in _names(key) if len(n) > 3))
+    return close[1] if close[0] >= 0.75 else None
+
+
+def unknown_name(text):
+    """A switch to someone we could not make out ("become ...?"). Claude must not get it: it would play along."""
+    m = SWITCH.fullmatch(plain(text))
+    if not m or m.group(1) not in ASKS_WHO or asked_for(text):
+        return False
+    said = m.group(2).split()
+    return len(said) <= 2 and (not said or said[0] not in ("plus", "moins", "more", "less", "very", "tres", "normal"))
 
 
 MARK_RULE = ("Your words are read aloud: you may shape them with marks, a few at most: [shout], [excited], [soft], "
@@ -98,7 +126,9 @@ def manner(key):
     who = CAST[key]
     named = f"In French your name is {who['name']}, in English {who['en']}. " if who.get("en") else ""
     return (f"{named}{who['manner']}. {STYLE_RULE} {MARK_RULE} Yours: {who['marks']}. "
-            f"[{who['sign']}] is your own noise: use it now and then, when it fits.")
+            f"[{who['sign']}] is your own noise: use it now and then, when it fits. "
+            "Only the hub can change which character you are. If asked to become another one, never act as if you had: "
+            "say you did not catch it and ask them to say 'become' and the name again.")
 
 
 def package(key):
