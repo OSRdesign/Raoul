@@ -19,7 +19,7 @@ watch what it is doing and approve a command from across the desk.
 * **Home assistant** (optional, always-on machine): Home Assistant values, timers, alerts, memory, intercom between boards.
 * **No toolchain to install**: ready-made firmware, set up from inside Claude Code.
 
-![Raoul's screens](docs/img/screens.png)
+![Raoul's screens](docs/img/gallery.png)
 
 <sub>Device bodies are illustrations. The screens are captures from the boards, with demo text; the Core2 Allow/Deny
 screen and some labels are redrawn.</sub>
