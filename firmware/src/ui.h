@@ -1,0 +1,435 @@
+// Everything on the 240x280 screen, drawn with LVGL.
+#pragma once
+#include <Arduino.h>
+#include <LovyanGFX.hpp>
+#include <lvgl.h>
+#include "accents.h"
+#include "pins.h"
+
+class Panel : public lgfx::LGFX_Device {
+  lgfx::Panel_ST7789 panel;
+  lgfx::Bus_SPI bus;
+  lgfx::Light_PWM light;
+
+ public:
+  Panel() {
+    auto b = bus.config();
+    b.spi_host = SPI2_HOST;
+    b.freq_write = 40000000;
+    b.pin_sclk = LCD_CLK;
+    b.pin_mosi = LCD_MOSI;
+    b.pin_miso = -1;
+    b.pin_dc = LCD_DC;
+    b.dma_channel = SPI_DMA_CH_AUTO;
+    bus.config(b);
+    panel.setBus(&bus);
+    auto p = panel.config();
+    p.pin_cs = LCD_CS;
+    p.pin_rst = LCD_RST;
+    p.panel_width = 240;
+    p.panel_height = 280;
+    p.memory_width = 240;
+    p.memory_height = 320;
+    p.offset_y = 20;
+    p.invert = true;
+    p.readable = false;
+    panel.config(p);
+    auto l = light.config();
+    l.pin_bl = LCD_BL;
+    l.pwm_channel = 7;
+    light.config(l);
+    panel.setLight(&light);
+    setPanel(&panel);
+  }
+};
+
+extern const uint8_t mascotStart[] asm("_binary_assets_mascot_bin_start");
+
+static Panel lcd;
+static volatile int uiMicLevel = 0, uiVoiceLevel = 0;
+
+enum { ANIM_SLEEP, ANIM_IDLE, ANIM_THINK, ANIM_TYPE, ANIM_READ, ANIM_SEARCH, ANIM_RUN, ANIM_WEB, ANIM_AGENTS,
+       ANIM_ASK, ANIM_DONE, ANIM_OOPS, ANIM_LISTEN, ANIM_SPEAK, ANIM_LOOK, ANIM_WAVE };
+enum Ring { RING_OFF, RING_LEVEL, RING_SPIN, RING_COUNT, RING_SOFT };
+
+struct Look { const char *state; int anim, ms; uint32_t color; Ring ring; };
+static const Look LOOKS[] = {
+    {"sleep", ANIM_SLEEP, 300, 0x5AA9FF, RING_OFF},    {"idle", ANIM_IDLE, 220, 0x5ADC78, RING_OFF},
+    {"think", ANIM_THINK, 180, 0xFFD640, RING_SPIN},   {"type", ANIM_TYPE, 110, 0x5AA9FF, RING_OFF},
+    {"read", ANIM_READ, 200, 0x5AA9FF, RING_OFF},      {"search", ANIM_SEARCH, 150, 0x5AA9FF, RING_OFF},
+    {"run", ANIM_RUN, 90, 0x5ADC78, RING_OFF},         {"web", ANIM_WEB, 150, 0x5AA9FF, RING_OFF},
+    {"agents", ANIM_AGENTS, 150, 0xDE7C5A, RING_OFF},  {"ask", ANIM_ASK, 130, 0xFFD640, RING_COUNT},
+    {"done", ANIM_DONE, 100, 0x5ADC78, RING_SOFT},     {"oops", ANIM_OOPS, 140, 0xFF5050, RING_OFF},
+    {"listen", ANIM_LISTEN, 140, 0xFF5050, RING_LEVEL}, {"turn", ANIM_LISTEN, 180, 0xFFA040, RING_LEVEL},
+    {"speak", ANIM_SPEAK, 0, 0x5AA9FF, RING_SOFT},     {"look", ANIM_LOOK, 180, 0xFF5050, RING_SPIN},
+    {"wave", ANIM_WAVE, 110, 0xDE7C5A, RING_SOFT},     {"party", ANIM_DONE, 90, 0xFF8CC8, RING_SPIN},
+    {"muted", ANIM_SLEEP, 350, 0x969EAC, RING_OFF},    {"photo", ANIM_LOOK, 200, 0xFFFFFF, RING_OFF},
+};
+
+static lv_obj_t *ringObj, *mascot, *topText, *titleText, *bodyText, *dotRow, *frameBox, *photoImg, *photoCap;
+static lv_obj_t *spark[18];
+static lv_img_dsc_t frames[8], photoDsc;
+static lv_obj_t *cardBox, *cardIcon, *cardValue, *cardLabel;
+static uint8_t *frameMem, *photoMem;
+static uint16_t *shadow;
+static const Look *look = &LOOKS[1];
+static int loadedAnim = -1, shownFrame = -1, mouthNow = 0;
+static uint32_t stateSince = 0, countMs = 0;
+static int fx = 0, fw = 0;
+
+static const uint16_t *uiShadow() { return shadow; }
+
+static void flushCb(lv_disp_drv_t *drv, const lv_area_t *a, lv_color_t *px) {
+  int w = a->x2 - a->x1 + 1, h = a->y2 - a->y1 + 1;
+  lcd.startWrite();
+  lcd.pushImage(a->x1, a->y1, w, h, (const lgfx::swap565_t *)px);
+  lcd.endWrite();
+  for (int y = 0; y < h; y++) memcpy(shadow + (a->y1 + y) * 240 + a->x1, px + y * w, w * 2);
+  lv_disp_flush_ready(drv);
+}
+
+// Unpack one animation's 8 frames from flash into PSRAM.
+static void loadAnim(int anim) {
+  if (anim == loadedAnim) return;
+  loadedAnim = anim;
+  shownFrame = -1;
+  uint16_t size;
+  memcpy(&size, mascotStart + 2, 2);
+  const size_t bytes = size * size * 3;
+  for (int f = 0; f < 8; f++) {
+    uint32_t from, to;
+    memcpy(&from, mascotStart + 4 + 4 * (anim * 8 + f), 4);
+    memcpy(&to, mascotStart + 4 + 4 * (anim * 8 + f + 1), 4);
+    uint8_t *out = frameMem + f * bytes, *end = out + bytes;
+    for (const uint8_t *r = mascotStart + from; r < mascotStart + to; r += 4)
+      for (int i = 0; i < r[0] && out < end; i++, out += 3) memcpy(out, r + 1, 3);
+    frames[f].header.always_zero = 0;
+    frames[f].header.cf = LV_IMG_CF_TRUE_COLOR_ALPHA;
+    frames[f].header.w = frames[f].header.h = size;
+    frames[f].data_size = bytes;
+    frames[f].data = frameMem + f * bytes;
+    lv_img_cache_invalidate_src(&frames[f]);
+  }
+}
+
+static lv_obj_t *label(lv_obj_t *parent, const lv_font_t *font, uint32_t color, int y, int w) {
+  lv_obj_t *l = lv_label_create(parent);
+  lv_obj_set_style_text_font(l, font, 0);
+  lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
+  lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+  lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+  lv_obj_set_width(l, w);
+  lv_obj_align(l, LV_ALIGN_TOP_MID, 0, y);
+  lv_label_set_text(l, "");
+  return l;
+}
+
+static void fallCb(void *obj, int32_t v) { lv_obj_set_y((lv_obj_t *)obj, v); }
+
+static void confetti() {
+  static const uint32_t colors[] = {0xFFD640, 0x5ADC78, 0x5AA9FF, 0xFF8CC8, 0xFF5050, 0xDE7C5A};
+  for (int i = 0; i < 18; i++) {
+    lv_obj_t *s = spark[i];
+    lv_obj_clear_flag(s, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_style_bg_color(s, lv_color_hex(colors[i % 6]), 0);
+    lv_obj_set_x(s, 8 + random(220));
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, s);
+    lv_anim_set_exec_cb(&a, fallCb);
+    lv_anim_set_values(&a, -10 - random(120), 290);
+    lv_anim_set_time(&a, 1100 + random(900));
+    lv_anim_start(&a);
+  }
+}
+
+// ---- a value card: an icon and a big figure, for questions about the home
+static lv_obj_t *shape(int x, int y, int w, int h, int radius, uint32_t color, int border = 0) {
+  lv_obj_t *o = lv_obj_create(cardIcon);
+  lv_obj_remove_style_all(o);
+  lv_obj_set_pos(o, x, y);
+  lv_obj_set_size(o, w, h);
+  lv_obj_set_style_radius(o, radius, 0);
+  if (border) {
+    lv_obj_set_style_border_width(o, border, 0);
+    lv_obj_set_style_border_color(o, lv_color_hex(color), 0);
+  } else {
+    lv_obj_set_style_bg_color(o, lv_color_hex(color), 0);
+    lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
+  }
+  return o;
+}
+
+static void stroke(const lv_point_t *points, int n, int width, uint32_t color) {
+  lv_obj_t *l = lv_line_create(cardIcon);
+  lv_line_set_points(l, points, n);  // LVGL keeps the pointer: the arrays are static
+  lv_obj_set_style_line_width(l, width, 0);
+  lv_obj_set_style_line_color(l, lv_color_hex(color), 0);
+  lv_obj_set_style_line_rounded(l, true, 0);
+}
+
+static uint32_t drawIcon(const char *icon, const char *value) {
+  lv_obj_clean(cardIcon);
+  if (!strcmp(icon, "on") || !strcmp(icon, "off")) {
+    bool on = icon[1] == 'n';
+    uint32_t color = on ? 0xFFD640 : 0x6B7280;
+    if (on) {
+      static const lv_point_t rays[5][2] = {{{60, 2}, {60, 12}}, {{16, 18}, {26, 27}}, {{104, 18}, {94, 27}},
+                                            {{4, 56}, {18, 56}}, {{116, 56}, {102, 56}}};
+      for (auto &r : rays) stroke(r, 2, 5, color);
+    }
+    shape(30, 22, 60, 60, 30, color, on ? 0 : 5);
+    shape(46, 84, 28, 8, 3, 0x9AA0AA);
+    shape(49, 95, 22, 7, 3, 0x9AA0AA);
+    return color;
+  }
+  if (!strcmp(icon, "temp")) {
+    uint32_t color = value[0] == '-' ? 0x5AA9FF : 0xFF8A50;
+    shape(48, 2, 24, 80, 12, 0xECEEF4, 4);
+    shape(55, 40, 10, 44, 5, color);
+    shape(40, 66, 40, 40, 20, color);
+    return color;
+  }
+  if (!strcmp(icon, "power")) {
+    static const lv_point_t bolt[] = {{70, 4}, {36, 58}, {58, 58}, {48, 102}, {88, 42}, {64, 42}, {78, 4}, {70, 4}};
+    stroke(bolt, 8, 8, 0xFFD640);
+    return 0xFFD640;
+  }
+  if (!strcmp(icon, "humidity")) {
+    for (int y = 4; y < 60; y += 3) shape(60 - (y - 2) / 2, y, y - 2, 4, 2, 0x5AA9FF);  // the point
+    shape(29, 42, 62, 62, 31, 0x5AA9FF);
+    return 0x5AA9FF;
+  }
+  shape(24, 18, 72, 72, 36, 0x5ADC78, 6);
+  shape(55, 34, 10, 10, 5, 0x5ADC78);
+  shape(55, 50, 10, 26, 4, 0x5ADC78);
+  return 0x5ADC78;
+}
+
+static int uiBright = 80;    // percent, set by the hub
+static bool uiFrench = true;  // for the few words the board says by itself
+
+static void uiLight() {
+  int level = max(12, uiBright * 255 / 100);
+  bool rest = !strcmp(look->state, "sleep") || !strcmp(look->state, "muted");
+  lcd.setBrightness(rest ? max(8, level / 5) : level);
+}
+
+static void uiSettings(const uint8_t *buf, uint32_t len) {
+  if (len != 2) return;
+  uiBright = constrain((int)buf[0], 10, 100);
+  uiFrench = buf[1];
+  uiLight();
+}
+
+static void uiBegin() {
+  accentsBegin();
+  lcd.init();
+  lcd.setBrightness(200);
+  lcd.fillScreen(0);
+  lv_init();
+  shadow = (uint16_t *)ps_calloc(240 * 280, 2);
+  frameMem = (uint8_t *)ps_malloc(8 * 150 * 150 * 3);
+  photoMem = (uint8_t *)ps_calloc(200 * 150, 2);
+  static lv_disp_draw_buf_t draw;
+  static lv_color_t *px = (lv_color_t *)heap_caps_malloc(240 * 40 * 2, MALLOC_CAP_DMA);
+  lv_disp_draw_buf_init(&draw, px, nullptr, 240 * 40);
+  static lv_disp_drv_t drv;
+  lv_disp_drv_init(&drv);
+  drv.hor_res = 240;
+  drv.ver_res = 280;
+  drv.flush_cb = flushCb;
+  drv.draw_buf = &draw;
+  lv_disp_drv_register(&drv);
+
+  lv_obj_t *scr = lv_scr_act();
+  lv_obj_set_style_bg_color(scr, lv_color_hex(0x07090D), 0);
+  lv_obj_clear_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+
+  ringObj = lv_arc_create(scr);
+  lv_obj_set_size(ringObj, 164, 164);
+  lv_obj_align(ringObj, LV_ALIGN_TOP_MID, 0, 29);
+  lv_obj_remove_style(ringObj, nullptr, LV_PART_KNOB);
+  lv_arc_set_bg_angles(ringObj, 0, 360);
+  lv_obj_set_style_arc_width(ringObj, 0, LV_PART_MAIN);
+  lv_obj_set_style_arc_rounded(ringObj, true, LV_PART_INDICATOR);
+
+  mascot = lv_img_create(scr);
+  lv_obj_align(mascot, LV_ALIGN_TOP_MID, 0, 35);
+
+  topText = label(scr, &font14, 0x969EAC, 10, 170);
+  lv_label_set_long_mode(topText, LV_LABEL_LONG_DOT);
+  lv_obj_set_height(topText, 18);
+  titleText = label(scr, &font24, 0xFFFFFF, 196, 220);
+  lv_label_set_long_mode(titleText, LV_LABEL_LONG_DOT);
+  lv_obj_set_height(titleText, 28);
+  bodyText = label(scr, &font16, 0xECEEF4, 226, 212);
+  lv_label_set_long_mode(bodyText, LV_LABEL_LONG_DOT);
+  lv_obj_set_height(bodyText, 40);
+
+  dotRow = lv_obj_create(scr);
+  lv_obj_remove_style_all(dotRow);
+  lv_obj_set_size(dotRow, 200, 8);
+  lv_obj_align(dotRow, LV_ALIGN_TOP_MID, 0, 269);
+  lv_obj_set_flex_flow(dotRow, LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(dotRow, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_style_pad_column(dotRow, 8, 0);
+
+  frameBox = lv_obj_create(scr);  // the polaroid
+  lv_obj_set_size(frameBox, 216, 200);
+  lv_obj_align(frameBox, LV_ALIGN_TOP_MID, 0, 34);
+  lv_obj_set_style_bg_color(frameBox, lv_color_hex(0xF4F1E8), 0);
+  lv_obj_set_style_border_width(frameBox, 0, 0);
+  lv_obj_set_style_radius(frameBox, 6, 0);
+  lv_obj_set_style_pad_all(frameBox, 0, 0);
+  lv_obj_clear_flag(frameBox, LV_OBJ_FLAG_SCROLLABLE);
+  photoDsc.header.cf = LV_IMG_CF_TRUE_COLOR;
+  photoDsc.header.w = 200;
+  photoDsc.header.h = 150;
+  photoDsc.data_size = 200 * 150 * 2;
+  photoDsc.data = photoMem;
+  photoImg = lv_img_create(frameBox);
+  lv_img_set_src(photoImg, &photoDsc);
+  lv_obj_align(photoImg, LV_ALIGN_TOP_MID, 0, 8);
+  photoCap = label(frameBox, &font16, 0x2A241C, 168, 200);
+  lv_obj_add_flag(frameBox, LV_OBJ_FLAG_HIDDEN);
+
+  cardBox = lv_obj_create(scr);
+  lv_obj_remove_style_all(cardBox);
+  lv_obj_set_size(cardBox, 232, 232);
+  lv_obj_align(cardBox, LV_ALIGN_TOP_MID, 0, 34);
+  cardIcon = lv_obj_create(cardBox);
+  lv_obj_remove_style_all(cardIcon);
+  lv_obj_set_size(cardIcon, 120, 108);
+  lv_obj_align(cardIcon, LV_ALIGN_TOP_MID, 0, 4);
+  cardValue = label(cardBox, &font48, 0xFFFFFF, 126, 230);
+  lv_label_set_long_mode(cardValue, LV_LABEL_LONG_DOT);
+  lv_obj_set_height(cardValue, 54);
+  cardLabel = label(cardBox, &font16, 0xECEEF4, 188, 212);
+  lv_label_set_long_mode(cardLabel, LV_LABEL_LONG_DOT);
+  lv_obj_set_height(cardLabel, 40);
+  lv_obj_add_flag(cardBox, LV_OBJ_FLAG_HIDDEN);
+
+  for (auto &s : spark) {
+    s = lv_obj_create(scr);
+    lv_obj_remove_style_all(s);
+    lv_obj_set_size(s, 7, 4);
+    lv_obj_set_style_bg_opa(s, LV_OPA_COVER, 0);
+    lv_obj_set_y(s, -20);
+  }
+  loadAnim(ANIM_WAVE);
+  look = &LOOKS[16];
+  lv_label_set_text(titleText, "Raoul");
+  lv_label_set_text(bodyText, "en attente du hub");
+}
+
+// "state\ttitle\ttext\ttop\tseconds\tdots" ; dots is one letter per session, capital = the voice goes there
+static void uiFace(char *msg) {
+  char *part[6] = {msg, (char *)"", (char *)"", (char *)"", (char *)"", (char *)""};
+  for (int i = 1; i < 6; i++) {
+    char *tab = strchr(part[i - 1], '\t');
+    if (!tab) break;
+    *tab = 0;
+    part[i] = tab + 1;
+  }
+  const Look *next = &LOOKS[1];
+  for (auto &l : LOOKS)
+    if (!strcmp(l.state, part[0])) next = &l;
+  bool changed = next != look;
+  look = next;
+  uiLight();
+  if (changed) {
+    stateSince = millis();
+    loadAnim(look->anim);
+    if (!strcmp(look->state, "done") || !strcmp(look->state, "party")) confetti();
+  }
+  bool photo = !strcmp(look->state, "photo");
+  lv_obj_t *hide[] = {mascot, ringObj, titleText, bodyText};
+  for (auto o : hide) photo ? lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN) : lv_obj_clear_flag(o, LV_OBJ_FLAG_HIDDEN);
+  photo ? lv_obj_clear_flag(frameBox, LV_OBJ_FLAG_HIDDEN) : lv_obj_add_flag(frameBox, LV_OBJ_FLAG_HIDDEN);
+  if (photo) lv_label_set_text(photoCap, part[1]);
+  lv_label_set_text(titleText, part[1]);
+  lv_obj_set_style_text_color(titleText, lv_color_hex(look->color), 0);
+  lv_label_set_text(bodyText, part[2]);
+  lv_label_set_text(topText, part[3]);
+  if (!strncmp(part[0], "card_", 5)) {
+    lv_obj_add_flag(mascot, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(ringObj, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(titleText, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(bodyText, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(cardBox, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_style_text_color(cardValue, lv_color_hex(drawIcon(part[0] + 5, part[1])), 0);
+    lv_label_set_text(cardValue, part[1]);
+    lv_label_set_text(cardLabel, part[2]);
+  } else {
+    lv_obj_add_flag(cardBox, LV_OBJ_FLAG_HIDDEN);
+  }
+  countMs = atoi(part[4]) * 1000;
+  if (countMs) stateSince = millis();
+  lv_obj_clean(dotRow);
+  for (const char *d = part[5]; *d; d++) {
+    lv_obj_t *o = lv_obj_create(dotRow);
+    lv_obj_remove_style_all(o);
+    bool here = isupper(*d);
+    lv_obj_set_size(o, here ? 16 : 6, 6);
+    lv_obj_set_style_radius(o, 3, 0);
+    lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
+    char k = tolower(*d);
+    lv_obj_set_style_bg_color(o, lv_color_hex(k == 'b' ? 0x5AA9FF : k == 'a' ? 0xFFD640 : 0x5ADC78), 0);
+  }
+  lv_obj_set_style_arc_color(ringObj, lv_color_hex(look->color), LV_PART_INDICATOR);
+}
+
+static void uiPhoto(const uint8_t *buf, uint32_t len) {
+  if (len < 4) return;
+  uint32_t off;
+  memcpy(&off, buf, 4);
+  if (off + len - 4 > 200 * 150 * 2) return;
+  memcpy(photoMem + off, buf + 4, len - 4);
+  if (off + len - 4 == 200 * 150 * 2) {
+    lv_img_cache_invalidate_src(&photoDsc);
+    lv_obj_invalidate(photoImg);
+  }
+}
+
+static void uiTick() {
+  static uint32_t lastRing = 0;
+  uint32_t now = millis(), t = now - stateSince;
+
+  int frame;
+  if (look->anim == ANIM_SPEAK) {  // the mouth follows the sound being played
+    static uint32_t lastMouth = 0;
+    if (now - lastMouth > 60) {
+      lastMouth = now;
+      mouthNow = (mouthNow + uiVoiceLevel + 1) / 2;
+    }
+    frame = constrain(mouthNow, 0, 7);
+  } else {
+    frame = (t / look->ms) % 8;
+  }
+  if (frame != shownFrame) {
+    shownFrame = frame;
+    lv_img_set_src(mascot, &frames[frame]);
+  }
+
+  if (now - lastRing > 40) {
+    lastRing = now;
+    int width = 0, start = 270, span = 360;
+    switch (look->ring) {
+      case RING_LEVEL: width = 3 + uiMicLevel * 2; break;
+      case RING_SPIN: width = 5; start = (t / 3) % 360; span = 90; break;
+      case RING_SOFT: width = 3 + (uiVoiceLevel ? uiVoiceLevel : (int)(1.5f + 1.5f * sinf(t / 300.0f))); break;
+      case RING_COUNT: width = 6; span = countMs && t < countMs ? 360 - (int)(360.0f * t / countMs) : 0; break;
+      default: break;
+    }
+    static int lw = -1, ls = -1, lp = -1;
+    if (width != lw || start != ls || span != lp) {
+      lw = width; ls = start; lp = span;
+      lv_obj_set_style_arc_width(ringObj, width, LV_PART_INDICATOR);
+      lv_obj_set_style_arc_opa(ringObj, width && span ? LV_OPA_COVER : LV_OPA_TRANSP, LV_PART_INDICATOR);
+      if (span >= 360) lv_arc_set_angles(ringObj, 0, 360);
+      else lv_arc_set_angles(ringObj, start, (start + span) % 360);
+    }
+  }
+  lv_timer_handler();
+}

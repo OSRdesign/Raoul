@@ -1,0 +1,83 @@
+# Raoul
+
+A small desk companion for Claude Code: ears, mouth, face and (on one board) an eye. Talk to your sessions, hear them
+answer, see what they are doing, approve a command from across the desk. With an always-on machine he also becomes
+a household assistant with Home Assistant, timers and alerts.
+
+Unofficial hobby project, not made or endorsed by Anthropic.
+
+## Install
+You need a LAFVIN ESP32-S3 1.69" board (optionally an M5Stack Core2), a Windows PC with Claude Code and Python 3, and
+for the always-on features a Linux machine reachable by ssh. In Claude Code:
+
+    /plugin marketplace add OSRdesign/Raoul
+    /plugin install raoul@raoul
+    /reload-plugins
+    /raoul:setup
+
+The setup asks what you want, flashes the board with a ready-made image, installs the hub in `~/.raoul`, and if you
+choose, sets up Wi-Fi, the server and Home Assistant. Passwords and tokens are typed in a separate window, never in the
+chat. A board can also be flashed from the browser with `web/index.html` (GitHub Pages). Full manual: `docs/manual.html`.
+
+`/raoul:talk` talks with the current session (**the microphone is on until `/raoul:off`**).
+
+## Using him
+
+| You say | What happens |
+|---|---|
+| "Raoul, ..." | goes to the listening session, which answers aloud |
+| (just talk, orange ring) | for 8 seconds after an answer, no name needed |
+| "Raoul, switch to <folder>" / "passe sur home" | talk to another session |
+| "what do you see?" | a photo, after you agree |
+| "louder / quieter / brightness 40 % / stop / mute / repeat that" | handled by Raoul himself |
+| "what time is it / dance" | the same |
+| "rappelle-moi les pates dans 9 minutes" | timer (server) |
+| "souviens-toi que..." / "oublie..." | memory, in `memory.md` on the server |
+| "sois plus taquin" / "redeviens normal" | personality, in `persona.md` |
+| "dis a la cuisine que c'est pret" / "annonce..." | intercom: the other board says it aloud |
+
+He listens in **French** by default; "speak English" and "parle francais" switch. To start in English, set
+`RAOUL_LANG=en` (on a server: in `~/raoul-hub/raoul.env`).
+
+| Press | Effect |
+|---|---|
+| one | stop talking |
+| two | microphone off / on (while he asks something: pick or approve) |
+| three | next session |
+| hold | talk without saying "Raoul" (hold also means "no" to a permission request) |
+
+The button is BOOT on the first board; on the Core2, the screen, or the side power button for presses (a long hold
+switches it off).
+
+## Approving from the board
+Off until you run `/raoul:setup approve`. A session asking permission then shows the command:
+
+* first board: two short lines at most; double-press = yes, hold = no, one press = use the keyboard;
+* Core2: **Refuser / Autoriser** buttons; Bash, PowerShell, Read and WebFetch only, when every character fits (38 x 6).
+
+Nothing is offered unless it can be read in full; edits and writes stay on the keyboard. No answer in 20 s: keyboard.
+**Anyone who can reach the board can approve.** "Raoul, desactive les validations" turns it off; only
+`/raoul:setup approve` turns it back on.
+
+## Privacy and security
+* While the hub runs, the microphone streams to it. Speech is transcribed there; what does not start with "Raoul" is
+  dropped without being saved. Muting makes the hub discard the sound; the board still sends it.
+* Photos are kept in `hub/shots/`. What you say, and photos you allow, go to Claude like typed input.
+* The hooks tell the hub which tool each session is using.
+* The Wi-Fi link is paired with a random token and encrypted (AES-128-CTR), with **no integrity check on frames**:
+  use it on a network you trust. A paired board accepts new firmware over it. The Wi-Fi password is stored on the board.
+* The brain has no shell or file tools.
+
+## For development
+`.claude-plugin/`, `skills/`, `hooks/`, `scripts/raoul.py` are the plugin; `hub/` speech, screen, button, link and tools;
+`firmware*/` faces and audio (PlatformIO); `web/firmware/` the release images; `probe/` the hardware probe.
+Release images: `pio run` in each firmware folder, then copy `firmware.factory.bin` to `web/firmware/lafvin.bin` or
+`core2.bin`; raise the version in `.claude-plugin/plugin.json`.
+Tests: `hub/test_logic.py` (no board needed), `hub/test_wifi.py`.
+Voices are [Piper](https://github.com/rhasspy/piper) voices, downloaded at install; see their model cards for licences.
+
+## Licence
+
+MIT with the Commons Clause (see `LICENSE`): use, change and share it freely, but do not sell it. The libraries the firmware and hub are built on keep their own licences.
+
+Raoul is an independent project, not made or endorsed by Anthropic.

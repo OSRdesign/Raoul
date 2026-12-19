@@ -1,0 +1,28 @@
+{
+  "quiet_from": "22:00",
+  "quiet_to": "07:00",
+  "rules": [
+    {
+      "sensor": "Freezer temperature",
+      "above": -15,
+      "for_minutes": 10,
+      "urgent": true,
+      "repeat_minutes": 120,
+      "icon": "temp",
+      "unit": "\u00b0C",
+      "label": "Freezer",
+      "say": "Careful, the freezer is at {value} degrees."
+    },
+    {
+      "sensor": "Total power",
+      "above": 5000,
+      "for_minutes": 5,
+      "urgent": false,
+      "repeat_minutes": 240,
+      "icon": "power",
+      "unit": " W",
+      "label": "Power",
+      "say": "The house is using a lot: {value} watts."
+    }
+  ]
+}

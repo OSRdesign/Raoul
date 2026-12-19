@@ -1,0 +1,145 @@
+"""Control the hub:  hubctl.py start | quit | status | screen | link | approve on|off
+    hubctl.py server HOST    use the hub installed on that machine (an ssh host), see deploy/install-server.sh
+    hubctl.py server --off   run the hub on this PC again"""
+import json, os, pathlib, signal, socket, subprocess, sys, time, urllib.request
+
+HERE = pathlib.Path(__file__).parent
+
+
+def post(path, body=None, timeout=10):
+    req = urllib.request.Request("http://127.0.0.1:8765" + path, json.dumps(body or {}).encode(),
+                                 {"X-Raoul-Token": (HERE / "token").read_text()})
+    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=timeout) as r:
+        return json.load(r)
+
+
+def running():
+    try:  # only whether it is there: a hub busy with a slow link is still running
+        socket.create_connection(("127.0.0.1", 8765), timeout=1).close()
+        return True
+    except OSError:
+        return False
+
+
+# Raoul may live on another machine: remote.txt names it (an ssh host), and this PC only keeps a tunnel to it.
+REMOTE = (HERE / "remote.txt").read_text().strip() if (HERE / "remote.txt").exists() else ""
+UNITS = "raoul-hub raoul-brain raoul2-hub raoul2-brain"  # raoul2: the Core2
+
+
+def systemctl(verb):
+    # only the services installed there: with one board there is no raoul2
+    command = f"for u in {UNITS}; do [ -f ~/.config/systemd/user/$u.service ] && systemctl --user {verb} $u || true; done"
+    return subprocess.run(["ssh", "-o", "ConnectTimeout=5", "-o", "BatchMode=yes", REMOTE, command],
+                          creationflags=0x08000000, timeout=60).returncode == 0
+
+
+def use_server(host):
+    """From now on the hub lives on HOST. This PC needs its token, to talk to it through the tunnel."""
+    if host == "--off":
+        (HERE / "remote.txt").unlink(missing_ok=True)
+        return print("the hub runs on this PC again")
+    got = subprocess.run(["scp", "-q", "-o", "ConnectTimeout=5", f"{host}:raoul-hub/token", str(HERE / "token")])
+    if got.returncode:
+        return print(f"could not fetch the token: is the server installed, and does 'ssh {host}' work without a password?")
+    (HERE / "remote.txt").write_text(host)
+    print(f"the hub is now {host}: run  hubctl.py start")
+
+
+def start_remote():
+    if not systemctl("start"):
+        return print(f"cannot reach {REMOTE}: Raoul is not available")
+    if not running():
+        tunnel = subprocess.Popen(
+            ["ssh", "-N", "-o", "BatchMode=yes", "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=15",
+             "-L", "127.0.0.1:8765:127.0.0.1:8765", REMOTE], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, creationflags=0x08000000 | 0x00000200)
+        (HERE / "tunnel.pid").write_text(str(tunnel.pid))
+    for _ in range(40):
+        time.sleep(1)
+        try:
+            post("/status", timeout=3)
+            return print(f"started on {REMOTE}")
+        except OSError:
+            pass
+    print(f"no answer from {REMOTE}; check: ssh {REMOTE} journalctl --user -u raoul-hub")
+
+
+def quit_remote():
+    stopped = systemctl("stop")
+    pid = HERE / "tunnel.pid"
+    if pid.exists():
+        try:
+            os.kill(int(pid.read_text()), signal.SIGTERM)
+        except (OSError, ValueError):
+            pass  # already gone
+        pid.unlink()
+    print("stopped" if stopped else f"could not reach {REMOTE}: Raoul may still be listening there")
+
+
+def settings():
+    """raoul.env: NAME=value lines (RAOUL_LANG=en...), as the services on a server read them."""
+    file = HERE / "raoul.env"
+    lines = file.read_text(encoding="utf-8").splitlines() if file.exists() else []
+    return dict(x.split("=", 1) for x in lines if "=" in x and not x.startswith("#"))
+
+
+def start():
+    if REMOTE:
+        return start_remote()
+    if running():
+        return print("already running")
+    log = open(HERE / "hub.log", "w")
+    exe = HERE / ".venv" / "Scripts" / "python.exe"
+    subprocess.Popen([str(exe), "-u", str(HERE / "hub.py")], cwd=HERE, stdin=subprocess.DEVNULL, stdout=log,
+                     stderr=subprocess.STDOUT, creationflags=0x08000000 | 0x00000200,  # its own hidden console: no window
+                     env={**os.environ, **settings(), "FOR_DISABLE_CONSOLE_CTRL_HANDLER": "1"})
+    for _ in range(60):
+        time.sleep(1)
+        if "hub ready" in (HERE / "hub.log").read_text(errors="replace"):
+            return print("started")
+    print("did not start; see hub.log")
+
+
+if __name__ == "__main__":
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
+    if cmd == "server" and len(sys.argv) > 2:
+        use_server(sys.argv[2])
+    elif cmd == "start":
+        start()
+    elif cmd == "status":
+        print("running" if running() else "stopped")
+    elif cmd == "quit" and REMOTE:
+        quit_remote()
+    elif not running():
+        print("stopped")
+    elif cmd == "quit":
+        post("/quit")
+        time.sleep(1.5)
+        print("still running" if running() else "stopped")
+    elif cmd == "link":
+        s = post("/status")
+        print(s["link"] or "board not reachable", "|", s["device"])
+    elif cmd == "update":  # run where the hub runs; the path is a firmware.bin there
+        def up():
+            status = post("/status")["device"]
+            return int(status.split(" up=")[1].split()[0]) if " up=" in status else -1
+
+        before = up()
+        print(post("/update", {"session": "hubctl", "name": "hubctl",
+                               "path": str(pathlib.Path(sys.argv[2]).resolve())}, 180))
+        for _ in range(90):
+            time.sleep(1)
+            now = up()
+            if 0 <= now < before:
+                print("updated: the board restarted", post("/status")["device"].split(" p12")[0])
+                break
+        else:
+            print("the board did not restart:", post("/status")["device"])
+    elif cmd == "approve":
+        on = sys.argv[2:] == ["on"]
+        flag = HERE / "approve.on"
+        flag.write_text("") if on else flag.unlink(missing_ok=True)
+        post("/approve", {"on": on})
+        print("button approvals", "on" if on else "off")
+    elif cmd == "screen":
+        print(post("/screen")["path"])

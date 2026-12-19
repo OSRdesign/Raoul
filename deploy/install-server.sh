@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Install the always-on Raoul on a Linux machine (systemd user services). Run it there, from the cloned repository:
+#   deploy/install-server.sh [--core2] [--parakeet] [--no-services]
+#   --core2        a second board, an M5Stack Core2, beside the LAFVIN one
+#   --lang=en      start in English (default French)
+#   --parakeet     better speech recognition (NVIDIA Parakeet, needs about 3 GB of memory); default: Whisper base
+#   --no-services  only put the files, packages and models in place
+# Safe to run again, also to update after "git pull". Home Assistant comes after: ha_setup.py.
+set -euo pipefail
+src=$(cd "$(dirname "$0")/.." && pwd)
+dir=$HOME/raoul-hub
+core2= parakeet= services=1 lang=
+for a in "$@"; do
+  case $a in
+    --core2) core2=1 ;;
+    --lang=*) lang=${a#--lang=} ;;
+    --parakeet) parakeet=1 ;;
+    --no-services) services= ;;
+    *) echo "unknown option: $a"; exit 2 ;;
+  esac
+done
+export PATH="$HOME/.local/bin:$PATH"
+command -v claude >/dev/null || echo "NOTE: install Claude Code on this machine and sign in, or Raoul will hear you but not answer."
+
+mkdir -p "$dir/voices"
+cp "$src"/hub/*.py "$src"/hub/requirements.txt "$src"/hub/alerts.example.json "$dir/"
+cd "$dir"
+echo "[1/4] Python packages"
+if command -v uv >/dev/null; then
+  [ -x .venv/bin/python ] || uv venv --quiet --python 3.12 .venv
+  uv pip install --quiet --python .venv/bin/python -r requirements.txt
+else
+  [ -x .venv/bin/python ] || python3.12 -m venv .venv || { echo "need uv (https://docs.astral.sh/uv) or python3.12 with venv"; exit 1; }
+  .venv/bin/python -m pip install --quiet -r requirements.txt
+fi
+echo "[2/4] voices"
+for v in en_US-ryan-medium fr_FR-upmc-medium; do
+  [ -f "voices/$v.onnx" ] || .venv/bin/python -m piper.download_voices --download-dir voices "$v"
+done
+echo "[3/4] speech model (the services then run offline)"
+if [ -n "$parakeet" ]; then
+  .venv/bin/python -c "import onnx_asr; onnx_asr.load_model('nemo-parakeet-tdt-0.6b-v3')"
+else
+  .venv/bin/python -c "from faster_whisper import WhisperModel; WhisperModel('base', device='cpu', compute_type='int8')"
+fi
+[ -f token ] || { (umask 077; .venv/bin/python -c "import secrets; print(secrets.token_hex(24), end='')" > token); }
+# the first board's own settings; yours to edit, then restart the services
+{
+  echo "RAOUL_LINK=wifi"
+  [ -z "$lang" ] || echo "RAOUL_LANG=$lang"
+  [ -z "$parakeet" ] || echo "RAOUL_STT=parakeet"
+  [ -z "$core2" ] || echo "RAOUL_MIRROR=http://127.0.0.1:8767"
+} > raoul.env
+
+[ -n "$services" ] || { echo "[4/4] services skipped"; exit 0; }
+echo "[4/4] services"
+units="raoul-hub raoul-brain"
+[ -z "$core2" ] || units="$units raoul2-hub raoul2-brain"
+mkdir -p "$HOME/.config/systemd/user"
+for u in $units; do cp "$src/deploy/$u.service" "$HOME/.config/systemd/user/"; done
+systemctl --user daemon-reload
+systemctl --user enable $units
+systemctl --user restart $units
+loginctl enable-linger "$USER" || echo "NOTE: run 'sudo loginctl enable-linger $USER' so Raoul starts without a login."
+echo "Done. On your PC:  hub\\.venv\\Scripts\\python hub\\hubctl.py server <this machine's ssh name>"

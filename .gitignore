@@ -1,0 +1,32 @@
+# secrets and pairing
+token
+wifi.json
+wifi-core2.json
+ha.json
+brain-mcp-*.json
+# what he hears, sees and remembers
+memory.md
+persona*.md
+alerts.json
+timers*.json
+notes.json
+settings*.json
+shots/
+captures/
+screen*.png
+hub/*.png
+*.jpg
+# this machine
+hub/remote.txt
+hub/mac.txt
+hub/*-tunnel.cmd
+approve.on
+*.log
+*.pid
+__pycache__/
+.venv/
+.pio/
+# downloaded, built, or another vendor's
+hub/voices/
+bin/
+backup*/

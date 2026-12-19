@@ -1,0 +1,14 @@
+[Unit]
+Description=Second Raoul brain (Core2)
+After=raoul2-hub.service
+
+[Service]
+WorkingDirectory=%h/raoul-hub
+ExecStart=%h/raoul-hub/.venv/bin/python -u brain.py
+Environment=PATH=%h/.local/bin:/usr/bin:/bin
+Environment=RAOUL_BOARD=core2 RAOUL_PORT=8767
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

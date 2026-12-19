@@ -1,0 +1,14 @@
+[Unit]
+Description=Raoul brain (Claude)
+After=raoul-hub.service
+
+[Service]
+WorkingDirectory=%h/raoul-hub
+ExecStart=%h/raoul-hub/.venv/bin/python -u brain.py
+Environment=PATH=%h/.local/bin:/usr/bin:/bin
+EnvironmentFile=-%h/raoul-hub/raoul.env
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

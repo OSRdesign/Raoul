@@ -1,0 +1,1397 @@
+"""Raoul hub: owns the board, does speech both ways, serves Claude sessions on localhost.
+
+Run:  .venv\\Scripts\\python hub.py          Stop:  .venv\\Scripts\\python hubctl.py quit
+"""
+import urllib.request
+import base64
+import json, os, pathlib, queue, random, re, secrets, struct, sys, textwrap, threading, time, unicodedata
+from concurrent.futures import ThreadPoolExecutor
+from collections import deque
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
+
+import numpy as np
+import serial
+import serial.tools.list_ports
+from PIL import Image
+
+import extras
+import sounds
+import wifilink
+
+HERE = pathlib.Path(__file__).parent
+PORT_HTTP = int(os.environ.get("RAOUL_PORT", "8765"))  # a second Raoul takes another
+RATE = 16000
+TOKEN_FILE = HERE / "token"
+SETTINGS = HERE / ("settings-core2.json" if os.environ.get("RAOUL_BOARD") == "core2" else "settings.json")
+NOTES_FILE = pathlib.Path(os.environ.get("RAOUL_NOTES", str(HERE / "notes.json")))  # optional: [{"text": ..}] read aloud on request
+ROTATE = int(os.environ.get("RAOUL_ROTATE", "270"))  # degrees anticlockwise for pictures
+WAKE = re.compile(r"^\W*(?:(?:hey|ok|okay|salut|dis)\W+)?(?:raoul|raul|rahul|raoule|raould|raoult)\b\W*", re.I)
+TEST = os.environ.get("RAOUL_TEST") == "1"  # enables /inject and logs what is spoken
+LEDS = {"off": (0, 0, 0), "live": (40, 0, 0), "think": (30, 18, 0), "talk": (0, 8, 40), "ready": (0, 4, 1),
+        "ask": (40, 24, 0)}
+FOLLOW_UP = 8          # seconds after an answer when you can reply without saying "Raoul"
+ASK_SECONDS = 20       # then a permission request goes back to the keyboard
+ASK_CHARS = 52         # two lines on the screen: longer requests cannot be approved with the button
+APPROVE_FLAG = HERE / "approve.on"  # approvals are opt-in: hubctl.py approve on. Both Raouls on a server read it.
+TOUCH_COLS, TOUCH_ROWS = 38, 6     # the fixed-width box on the Core2
+TOUCH_TOOLS = {"Bash", "PowerShell", "Read", "WebFetch"}  # one string says all they do (an edit does not)
+TOOL_FACE = {"Bash": "run", "PowerShell": "run", "Read": "read", "Edit": "type", "Write": "type",
+             "NotebookEdit": "type", "Grep": "search", "Glob": "search", "WebFetch": "web", "WebSearch": "web",
+             "Agent": "agents", "Task": "agents", "Workflow": "agents"}
+TITLES = {"think": "Thinking", "type": "Coding", "read": "Reading", "search": "Searching", "run": "Running",
+          "web": "Browsing", "agents": "Teamwork", "done": "Done!", "oops": "Oops", "ask": "Needs you"}
+
+
+def ascii_text(s):
+    s = str(s).replace("\u2019", "'").replace("\u0153", "oe")
+    return unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode().replace("\t", " ")
+
+
+def speakable(s):
+    s = re.sub(r"```.*?```", " (code) ", str(s), flags=re.S)
+    s = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", s)
+    s = re.sub(r"https?://\S+", "a link", s)
+    return re.sub(r"[*_`#>|]+", " ", s).strip()[:1200]
+
+
+CORE2 = os.environ.get("RAOUL_BOARD") == "core2"  # M5Stack Core2: ../firmware_core2
+CORE2_USB = {(0x1A86, 0x55D4), (0x10C4, 0xEA60)}  # its serial chip, CH9102 or CP2104
+
+
+def usb_port():
+    if CORE2:
+        return next((p.device for p in serial.tools.list_ports.comports() if (p.vid, p.pid) in CORE2_USB), None)
+    # With several ESP32-S3 boards plugged in, say which one is Raoul: RAOUL_MAC, or the file mac.txt
+    own = HERE / "mac.txt"
+    mac = os.environ.get("RAOUL_MAC") or (own.read_text().strip() if own.exists() else "")
+    return next((p.device for p in serial.tools.list_ports.comports()
+                 if p.vid == 0x303A and p.pid == 0x1001 and (p.serial_number or "").upper().startswith(mac)), None)
+
+
+class UsbLink:
+    def __init__(self, port):
+        s = serial.Serial()
+        s.port, s.baudrate, s.timeout, s.write_timeout = port, 921600 if CORE2 else 115200, 1, 3
+        s.dtr, s.rts = not CORE2, False  # on the Core2, DTR holds the mic's clock pin
+        s.open()
+        if hasattr(s, "set_buffer_size"):
+            s.set_buffer_size(rx_size=1 << 20)
+        self.ser, self.name, self.heard = s, port, time.time()
+
+    def read(self):
+        data = self.ser.read(max(1, self.ser.in_waiting))
+        if data:
+            self.heard = time.time()
+        elif time.time() - self.heard > 8:  # the mic never stops: a silent port is a stuck one
+            raise OSError("no data on USB")
+        return data
+
+    def write(self, data):
+        self.ser.write(data)
+
+    def close(self):
+        self.ser.close()
+
+
+class Board:
+    """Frames to and from the board. Reconnects by itself; incoming frames go to queues."""
+
+    greet = None  # called when the board says hello for the first time, or after it restarted
+
+    def __init__(self):
+        self.link = None
+        self.lock = threading.Lock()
+        self.audio = queue.Queue(maxsize=500)
+        self.button = queue.Queue()
+        self.taps = queue.Queue()    # answers from the Core2's Allow / Deny buttons
+        self.images = queue.Queue()
+        self.hello = queue.Queue()
+        self.shots = queue.Queue()
+        self.checks = queue.Queue()
+        self.connected = threading.Event()
+        self.skip_usb = 0.0  # after a stuck cable, use Wi-Fi for a minute
+        self.closing = False
+        self.status = ""
+        self.reader = threading.Thread(target=self._reader, daemon=True)
+        self.reader.start()
+
+    def _open(self):
+        only = os.environ.get("RAOUL_LINK")  # "usb" or "wifi"
+        port = usb_port() if only != "wifi" else None
+        if port and time.time() >= self.skip_usb:
+            return UsbLink(port)
+        return wifilink.connect() if only != "usb" else None
+
+    def _reader(self):
+        buf, checked, pinged = bytearray(), 0.0, 0.0
+        while not self.closing:
+            try:
+                if self.link is None:
+                    self.link = self._open()
+                    if self.link is None:
+                        time.sleep(2)
+                        continue
+                    print("board connected on", self.link.name, flush=True)
+                    pinged = 0.0  # say hello at once
+                    self.connected.set()
+                    buf.clear()
+                buf += self.link.read()
+                self._parse(buf)
+                now = time.time()
+                if now - pinged > 5:  # tells the board the hub is alive
+                    pinged = now
+                    self.send("?")
+                if now - checked > 3 and isinstance(self.link, wifilink.WifiLink) \
+                        and os.environ.get("RAOUL_LINK") != "wifi":
+                    checked = now
+                    if usb_port() and time.time() >= self.skip_usb:
+                        raise OSError("the cable is back")
+            except (serial.SerialException, OSError, RuntimeError) as e:
+                print("board link lost:", e, flush=True)
+                if str(e) == "no data on USB" and wifilink.config():
+                    self.skip_usb = time.time() + 60
+                self._drop()
+                time.sleep(2)
+
+    def _drop(self):
+        with self.lock:
+            try:
+                self.link.close()
+            except Exception:
+                pass
+            self.link = None
+            self.connected.clear()
+
+    def close(self):
+        self.closing = True
+        self.reader.join(3)
+        if self.link:
+            self._drop()
+
+    def _parse(self, buf):
+        while True:
+            i = buf.find(b"\xa5\x5a")
+            if i < 0:
+                del buf[:-1]
+                return
+            if len(buf) < i + 7:
+                return
+            kind, n = chr(buf[i + 2]), struct.unpack_from("<I", buf, i + 3)[0]
+            if n > 4_000_000 or kind not in "ABIHXKY":
+                del buf[:i + 2]
+                continue
+            if len(buf) < i + 7 + n:
+                return
+            data = bytes(buf[i + 7:i + 7 + n])
+            del buf[:i + 7 + n]
+            if kind == "A":
+                if self.audio.full():
+                    self.audio.get_nowait()
+                self.audio.put(data)
+            elif kind == "B":
+                self.button.put(data[0])
+            elif kind == "I":
+                self.images.put(data)
+            elif kind == "H":
+                if self.hello.qsize() > 3:
+                    self.hello.get()
+                status = data.decode("latin1")
+                up = lambda s: int(m.group(1)) if (m := re.search(r" up=(\d+)", s)) else None
+                if up(status) is not None and (up(self.status) is None or up(status) < up(self.status)):
+                    print("board status", time.strftime("%H:%M:%S"), status, flush=True)  # reset=9: power dip
+                if up(status) is not None and (up(self.status) is None or up(status) < up(self.status)):
+                    fresh = True
+                else:
+                    fresh = False
+                self.status = status
+                if fresh and self.greet:
+                    self.greet()
+                self.hello.put(self.status)
+            elif kind == "Y":
+                self.taps.put(data)
+            elif kind == "K":
+                self.checks.put(data)
+            else:
+                self.shots.put(data)
+
+    def send(self, kind, data=b""):
+        with self.lock:
+            if self.link is None:
+                raise RuntimeError("board is not connected")
+            try:
+                self.link.write(b"\xa5\x5a" + kind.encode() + struct.pack("<I", len(data)) + data)
+            except OSError as e:
+                raise RuntimeError(f"board link: {e}")
+
+
+def language_of(text, fallback):
+    """French or English, by the common words, so that an answer is read by the right voice."""
+    w = re.findall(r"[a-z\u00e0-\u00ff']+", str(text).lower())
+    fr = sum(x in FRENCH for x in w) + 2 * sum(any(c in x for c in "\u00e9\u00e8\u00e0\u00ea\u00e7") for x in w)
+    en = sum(x in ENGLISH for x in w)
+    return "fr" if fr > en else "en" if en > fr else fallback
+
+
+FRENCH = set("le la les un une des est et je tu il elle nous vous c'est pas de du au oui non bonjour merci maison".split())
+ENGLISH = set("the a an is are and i you it we they this that not of to yes no hello thanks home with".split())
+
+
+def latin_only(text):
+    """Parakeet guesses the language, and on a mumble or a noise it may answer in Russian or Greek: not heard."""
+    return "" if any(c.isalpha() and not unicodedata.name(c, "").startswith("LATIN") for c in text) else text
+
+
+def exact_rows(text):
+    """The rows of the Core2's box, or None if it cannot show every single character."""
+    if not text or len(text) > TOUCH_COLS * TOUCH_ROWS or not all(" " <= c <= "~" for c in text):
+        return None
+    return [text[i:i + TOUCH_COLS] for i in range(0, len(text), TOUCH_COLS)]
+
+
+ROOMS = (r"(?:(?:a |dans )?(?:la |le |l'|au )(?:cuisine|salon|bureau|chambre|salle a manger|garage|entree|etage)|"
+         r"(?:the )?(?:kitchen|living room|office|bedroom|dining room|garage|upstairs|downstairs))")
+INTERCOM = re.compile(
+    r"(?:(?:annonce|announce)(?: que| qu'| that)?|"
+    r"(?:reponds|reply)(?: que| qu'| that)|"
+    r"(?:dis|dit|tell)(?: (?:a |au )?(?:l'autre|the other)(?: one)?(?: raoul)?| " + ROOMS + r"| lui| them)(?: que| qu'| that)?)"
+    r"(?:[\s,:]+|(?<=qu'))")
+
+
+def intercom_message(text):
+    """The words to pass on to the other Raoul ("dis \u00e0 la cuisine que c'est pr\u00eat"), or None."""
+    text = str(text).replace("\u2019", "'").strip()
+    # match without accents, cut the message out of the original: one character for one
+    plain = "".join(unicodedata.normalize("NFD", c)[0] for c in text).lower()
+    m = INTERCOM.match(plain)
+    message = text[m.end():].strip() if m else ""
+    return message if re.search(r"\w", message) else None
+
+
+def peer_url():
+    """The other Raoul: the first one mirrors to it, the second borrows its ears from the first."""
+    stt = os.environ.get("RAOUL_STT", "")
+    return os.environ.get("RAOUL_MIRROR") or (stt if stt.startswith("http") else None)
+
+
+def peer_post(path, obj, timeout=5):
+    """Ask the other Raoul something; None when it is off or not there."""
+    url = peer_url()
+    if not url:
+        return None
+    req = urllib.request.Request(url + path, json.dumps(obj).encode(),
+                                 {"X-Raoul-Token": TOKEN_FILE.read_text(), "Content-Type": "application/json"})
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=timeout) as r:
+            return json.load(r)
+    except (OSError, ValueError):
+        return None
+
+
+def own_tool(tool):
+    """Is this one of Raoul's tools? Installed by hand they are mcp__raoul__x, from the plugin a longer name."""
+    return tool.startswith(("mcp__raoul__", "mcp__plugin_raoul_raoul__"))
+
+
+def screen_text(s):
+    """What the screen's fonts can draw: ASCII and the accented letters."""
+    s = unicodedata.normalize("NFC", str(s).replace("\u2019", "'").replace("\t", " "))
+    return "".join(c for c in s if c == "\n" or " " <= c <= "~" or "\xa1" <= c <= "\xff" or c in "\u0152\u0153")
+
+
+SCREEN_FR = {
+    "Thinking": "Je r\u00e9fl\u00e9chis", "Coding": "Je code", "Reading": "Lecture", "Searching": "Recherche",
+    "Running": "En cours", "Browsing": "Sur le web", "Teamwork": "En \u00e9quipe", "Done!": "Termin\u00e9 !", "Oops": "Oups",
+    "Needs you": "\u00c0 toi", "Your turn": "\u00c0 toi", "just talk": "parle", "Mic off": "Micro coup\u00e9",
+    "double-press to wake": "2 appuis pour r\u00e9veiller", "Zzz": "Zzz", "say Raoul to wake me": "dis Raoul pour me r\u00e9veiller",
+    "Ready": "Pr\u00eat", "no session is listening": "aucune session n'\u00e9coute", "say Raoul, or hold BOOT": "dis Raoul, ou tiens BOOT",
+    "say Raoul, or touch me": "dis Raoul, ou touche-moi", "Listening": "J'\u00e9coute", "release to send": "rel\u00e2che pour envoyer",
+    "Hmm...": "Hmm...", "Hello!": "Salut !", "I heard you clap": "j'ai entendu un clap", "Sent!": "Envoy\u00e9 !",
+    "now listening to you": "je t'\u00e9coute", "no session yet": "pas encore de session", "Look here": "Regarde",
+    "Party!": "La f\u00eate !", "From the jar": "Du bocal", "Smile!": "Souris !", "BOOT to refuse": "BOOT pour refuser",
+    "Choose": "Choisis", "Photo?": "Photo ?", "I am Raoul": "Je suis Raoul", "Bye": "\u00c0 plus", "the hub is off": "le hub est \u00e9teint",
+}
+
+
+def on_screen(s, lang):
+    """The hub's own words in the screen's language; anything else is left as it is."""
+    if lang != "fr":
+        return s
+    s = re.sub(r"^(.+) needs you at the keyboard$", r"\1 t'attend au clavier", str(s))
+    s = re.sub(r"2x=yes hold=no$", "2x=oui long=non", s)
+    s = re.sub(r"2x=pick$", "2x=choisir", s)
+    return SCREEN_FR.get(s, s)
+
+
+NUMBERS = {"dix": 10, "vingt": 20, "trente": 30, "quarante": 40, "cinquante": 50, "soixante": 60, "quatre vingt": 80, "cent": 100,
+           "ten": 10, "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80, "hundred": 100}
+
+
+def level_command(text):
+    """("volume" or "brightness", "up", "down" or a percent) for a request about the speaker or the screen, or None."""
+    t = " ".join(re.findall(r"[a-z0-9%]+", ascii_text(text).lower()))
+    t = re.sub(r" (s il te plait|s il vous plait|please|un peu|a bit|a little)\b", "", " " + t).strip()
+    if re.fullmatch(r"(louder|plus fort|parle plus fort|speak up)", t):
+        return "volume", "up"
+    if re.fullmatch(r"(quieter|softer|moins fort|plus doucement|parle moins fort)", t):
+        return "volume", "down"
+    screen = r"(luminosite|brightness|ecran|screen)"
+    what = "brightness" if re.search(screen + r"|lumineux|brighter|dimmer|\bdim\b", t) else \
+        "volume" if re.search(r"\b(volume|son|sound|speaker)\b", t) else None
+    if not what or len(t) > 60:
+        return None
+    filler = (r"\b(le|la|l|de|du|d|ton|ta|the|your|of|my|a|au|to|at|sur|volume|son|sound|speaker|luminosite|brightness|ecran|screen|"
+              r"pour ?cent|pourcent|percent)\b|%")
+    rest = " ".join(re.sub(filler, " ", t).split())
+    up = r"(augmente|monte|hausse|increase|raise|turn up|turn it up|up|plus fort|plus lumineux|brighter|plus)"
+    down = r"(baisse|diminue|reduis|decrease|lower|reduce|turn down|turn it down|down|dim|moins fort|moins lumineux|dimmer|moins)"
+    if re.fullmatch(up, rest):
+        return what, "up"
+    if re.fullmatch(down, rest):
+        return what, "down"
+    m = re.fullmatch(r"(?:(?:mets|met|regle|passe|set|put) )?(\d{1,3}|maximum|max|fond|minimum|mini|moitie|half|" + "|".join(NUMBERS) + r")", rest)
+    if m:
+        v = m.group(1)
+        named = {"maximum": 100, "max": 100, "fond": 100, "minimum": 10, "mini": 10, "moitie": 50, "half": 50, **NUMBERS}
+        return what, min(100, int(v) if v.isdigit() else named[v])
+    return None
+
+
+class Voice:
+    def __init__(self):
+        from faster_whisper import WhisperModel
+        from piper import PiperVoice, SynthesisConfig
+
+        # Parakeet (RAOUL_STT=parakeet) is more accurate and faster than Whisper, and needs about 3 GB of memory.
+        # Its compressed int8 export transcribes gibberish here: use the full one.
+        self.parakeet = None
+        stt = os.environ.get("RAOUL_STT", "")
+        self.remote = stt if stt.startswith("http") else None  # a second Raoul borrows the first one's model
+        if self.remote:
+            pass
+        elif stt == "parakeet":
+            import onnx_asr
+            self.parakeet = onnx_asr.load_model("nemo-parakeet-tdt-0.6b-v3")
+        else:
+            self.stt = WhisperModel(os.environ.get("RAOUL_MODEL", "base"), device="cpu", compute_type="int8",
+                                    cpu_threads=8)
+        self.tts = {lang: PiperVoice.load(HERE / "voices" / f"{name}.onnx")
+                    for lang, name in (("en", "en_US-ryan-medium"), ("fr", "fr_FR-upmc-medium"))}
+        # both voices are mice: spoken slower by PITCH and then played that much faster
+        self.pitch = {"en": 1.45, "fr": 1.45}
+        self.config = {lang: SynthesisConfig(length_scale=p) for lang, p in self.pitch.items()}
+        self.config["fr"].speaker_id = self.tts["fr"].config.speaker_id_map["pierre"]
+        self.config["en"].length_scale *= 1.3  # English is spoken more slowly
+        self.lang = os.environ.get("RAOUL_LANG", "fr")  # what he listens for; switched by voice
+
+    def transcribe(self, pcm):
+        if self.remote:
+            req = urllib.request.Request(
+                self.remote + "/transcribe", json.dumps({"pcm": base64.b64encode(pcm).decode()}).encode(),
+                {"X-Raoul-Token": TOKEN_FILE.read_text(), "Content-Type": "application/json"})
+            try:
+                with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=30) as r:
+                    return json.load(r)["text"]
+            except OSError as e:
+                print("the first Raoul's speech model did not answer:", e, flush=True)
+                return ""
+        audio = np.frombuffer(pcm, np.int16).astype(np.float32) / 32768
+        if self.parakeet:  # finds the language by itself
+            return latin_only(self.parakeet.recognize(audio, sample_rate=RATE).strip())
+        options = dict(beam_size=1, vad_filter=True, hotwords="Raoul", temperature=0.0,
+                       condition_on_previous_text=False)
+        # one language at a time: guessing it would double the time and garble short phrases
+        segs, _ = self.stt.transcribe(audio, language=self.lang, **options)
+        return " ".join(s.text.strip() for s in segs if s.no_speech_prob < 0.6).strip()
+
+    def synth(self, text, lang=None):
+        lang = lang if lang in self.tts else language_of(text, self.lang)
+        chunks = list(self.tts[lang].synthesize(text, self.config.get(lang)))
+        pcm = np.concatenate([np.frombuffer(c.audio_int16_bytes, np.int16) for c in chunks])
+        src = chunks[0].sample_rate * self.pitch.get(lang, 1.0)
+        t = np.arange(int(len(pcm) * RATE / src)) * src / RATE
+        return np.interp(t, np.arange(len(pcm)), pcm).astype(np.int16).tobytes()
+
+
+class Hub:
+    def __init__(self, board=None, voice=None):
+        self.board, self.voice = board or Board(), voice or Voice()
+        self.sessions = {}  # voice sessions (MCP): id -> {name, inbox, seen, hears_until}
+        self.work = {}      # what Claude Code sessions are doing (hooks): id -> {name, state, detail, at}
+        self.active = None
+        self.started, self.lost = time.time(), set()  # to tell a session coming back from one just opened
+        self.state_lock = threading.RLock()
+        self.io_lock = threading.Lock()  # one speaker / camera user at a time
+        self.talking = threading.Event()
+        self.stop_talking = threading.Event()
+        self.override = None  # (face, title, body, until)
+        self.follow_until = 0.0
+        self.mute_until = 0.0
+        self.muted = False
+        self.volume = 1.0
+        self.ask = None  # {event, answer}
+        self.load_settings()
+        self.board.greet = self.send_settings  # again whenever the board (re)appears
+        self.ask_lock = threading.Lock()
+        self.last_face = None
+        self.last_busy = time.time()
+        self.quit = threading.Event()
+        self.choice = None     # a question on screen: {options, at, event, answer}
+        self.countdown = False  # a photo is about to be taken: the button refuses it
+        self.refused = False
+        self.last_said = None
+        self.owed = {}  # session name -> when it was spoken to and has not answered aloud yet
+
+    # ---- what the screen shows
+    def dots(self):
+        with self.state_lock:
+            out = []
+            for k, s in self.sessions.items():
+                state = self.work_named(s["name"])
+                d = "a" if state == "ask" else "b" if state not in (None, "done", "idle") else "g"
+                out.append(d.upper() if k == self.active else d)
+        return "".join(out)[:8]
+
+    def work_named(self, name):
+        states = [w["state"] for w in self.work.values() if w["name"] == name]
+        return states[-1] if states else None
+
+    card = None  # (icon, value, label, until): a figure from the home, shown instead of the mascot
+
+    def face(self, state, title="", body="", top=None, seconds=0, force=False):
+        if self.card and time.time() < self.card[3] and state in ("speak", "turn", "idle", "think"):
+            state, title, body = "card_" + self.card[0], self.card[1], self.card[2]
+        if top is None:
+            s = self.sessions.get(self.active)
+            top = s["name"] if s else time.strftime("%H:%M")
+        lang = getattr(self.voice, "lang", "en") if hasattr(self, "voice") else "en"
+        title, body, top = (on_screen(x, lang) for x in (title, body, top))
+        title = screen_text(title)
+        lines = []
+        for para in screen_text(body).split("\n"):
+            lines += textwrap.wrap(para, 26) or [""]
+        msg = "\t".join((state, title[:18], "\n".join(lines[:2]), screen_text(top)[:22],
+                         str(seconds), self.dots()))
+        if msg != self.last_face or force:
+            self.board.send("F", msg.encode()[:600])
+            self.last_face = msg
+            led = {"listen": "live", "turn": "live", "look": "live", "think": "think", "speak": "talk",
+                   "ask": "ask", "muted": "off", "sleep": "off"}.get(state, "ready")
+            self.board.send("L", bytes(LEDS[led]))
+
+    def show_for(self, seconds, state, title="", body=""):
+        self.override = (state, title, body, time.time() + seconds)
+        self.render()
+
+    def render(self):
+        """The resting face: overrides first, then what the busiest Claude session is doing."""
+        with self.state_lock:
+            now = time.time()
+            if self.ask or self.choice or self.talking.is_set():
+                return
+            if now < self.follow_until:
+                return self.face("turn", "Your turn", "just talk")
+            if self.override and now < self.override[3]:
+                state, title, body = self.override[:3]
+                return self.face(state, title, body)
+            for w in self.work.values():
+                if w["state"] in ("done", "oops") and now - w["at"] > 12:
+                    w["state"] = "idle"
+            busy = [w for w in self.work.values() if w["state"] != "idle" and now - w["at"] < 600]
+            if self.muted:
+                return self.face("muted", "Mic off", "double-press to wake")
+            if busy:
+                w = max(busy, key=lambda w: (w["state"] == "ask", w["at"]))
+                self.last_busy = now
+                return self.face(w["state"], TITLES.get(w["state"], w["state"]), w["detail"] or w["name"], w["name"])
+            upcoming = self.timers and self.timers.next()
+            if upcoming:  # the countdown
+                return self.face("card_info", extras.clock(upcoming[0] - now), upcoming[1], time.strftime("%H:%M"))
+            if now - self.last_busy > 600:
+                return self.face("sleep", "Zzz", "say Raoul to wake me", time.strftime("%H:%M"))
+            if not self.sessions:
+                return self.face("idle", "Ready", "no session is listening")
+            self.face("idle", "Ready", "say Raoul, or touch me" if CORE2 else "say Raoul, or hold BOOT")
+
+    def poke(self):
+        self.last_busy = time.time()
+
+    # ---- voice sessions
+    def register(self, sid, name, wait=0):
+        """A session takes the voice only when it starts to hear (channel or listen), not by merely existing."""
+        with self.state_lock:
+            new = sid not in self.sessions
+            s = self.sessions.setdefault(sid, {"name": name, "inbox": queue.Queue(), "hears_until": 0})
+            s["seen"] = time.time()
+            starts = wait > 0 and s["hears_until"] < time.time()
+            if wait > 0:
+                s["hears_until"] = time.time() + wait + 5
+            # a session that only reconnected must not take the voice from his own brain
+            if starts and s["name"] != "home" and (sid in self.lost or time.time() - self.started < 60):
+                starts = not any(x["name"] == "home" for x in self.sessions.values())
+            self.lost.discard(sid)
+            if starts or self.active not in self.sessions:
+                self.active = sid
+        return s, new
+
+    def expire(self):
+        with self.state_lock:
+            gone = [k for k, s in self.sessions.items() if time.time() - s["seen"] > 40]
+            for k in gone:
+                del self.sessions[k]
+                self.lost.add(k)
+            if self.active not in self.sessions:
+                # his own brain ("home") takes over when the session that had the voice is gone
+                self.active = next((k for k, s in self.sessions.items() if s["name"] == "home"),
+                                   next(reversed(self.sessions), None))
+            for k in [k for k, w in self.work.items() if time.time() - w["at"] > 3600]:
+                del self.work[k]
+
+    def route(self, text):
+        """Pick the target session; "switch to NAME" or a leading session name changes it."""
+        norm = lambda s: re.sub(r"[^a-z0-9]", "", ascii_text(s).lower())
+        with self.state_lock:
+            words = re.sub(r"^\W*(switch to|go to|passe (?:a|sur|\u00e0))\W+", "", text, flags=re.I)
+            switching = words != text
+            if switching:  # his own brain answers to "home", which French ears hear otherwise
+                words = re.sub(r"^\W*(?:(?:la|the) )?(maison|homme|om|home)\b", "home", words, flags=re.I)
+            for k, s in self.sessions.items():
+                # a session in the RAOUL folder is called like him: only an explicit "switch to raoul" means it
+                if norm(s["name"]) == "raoul" and not switching:
+                    continue
+                if norm(s["name"]) and norm(words).startswith(norm(s["name"])):
+                    self.active = k
+                    if switching or norm(words) == norm(s["name"]):
+                        return "switched"
+            s = self.sessions.get(self.active)
+        if not s:
+            return "nobody"
+        if s["hears_until"] < time.time():
+            return "deaf"
+        s["inbox"].put(text)
+        self.owed[s["name"]] = time.time()
+        return s["name"]
+
+    def next_session(self):
+        with self.state_lock:
+            ids = list(self.sessions)
+            name = "Nobody"
+            if ids:
+                self.active = ids[(ids.index(self.active) + 1) % len(ids) if self.active in ids else 0]
+                name = self.sessions[self.active]["name"]
+        self.chime("switch")
+        self.show_for(2.5, "wave", name, "now listening to you" if ids else "no session yet")
+
+    # ---- Claude Code hooks
+    def mirror(self, e):
+        """Show the same activity on a second Raoul (RAOUL_MIRROR)."""
+        if os.environ.get("RAOUL_MIRROR"):
+            threading.Thread(target=peer_post, args=("/event", e), daemon=True).start()
+
+    def event(self, e):
+        sid = e.get("session_id") or "?"
+        name = e.get("hook_event_name", "")
+        folder = os.path.basename(str(e.get("cwd") or "")) or "claude"
+        finished = False
+        ask = self.ask
+        if ask and ask.get("sid") == sid and (name in ("Stop", "SessionEnd", "UserPromptSubmit") or (
+                name in ("PostToolUse", "PostToolUseFailure")
+                and (e.get("tool_name"), e.get("tool_input")) == ask.get("call"))):
+            ask["event"].set()  # answered at the keyboard: take the question off the screen
+        with self.state_lock:
+            if name == "SessionEnd":
+                self.work.pop(sid, None)
+            else:
+                w = self.work.setdefault(sid, {"name": folder, "state": "idle", "detail": "", "at": 0, "since": 0})
+                tool, args = e.get("tool_name", ""), e.get("tool_input") or {}
+                detail = args.get("description") or os.path.basename(str(args.get("file_path") or "")) \
+                    or args.get("pattern") or ""
+                if name == "UserPromptSubmit":
+                    w.update(state="think", detail="", since=time.time())
+                elif name == "PreToolUse" and not own_tool(tool):
+                    w.update(state=TOOL_FACE.get(tool, "think"), detail=str(detail)[:52])
+                elif name == "PostToolUse" and w["state"] != "idle":
+                    w.update(state="think", detail="")
+                elif name == "PostToolUseFailure":
+                    w.update(state="oops", detail=tool)
+                elif name == "Notification" and "permission" in str(e.get("message", "")).lower():
+                    w.update(state="ask", detail="waiting at the keyboard")
+                elif name == "Stop":
+                    finished = bool(w["since"]) and time.time() - w["since"] > 30
+                    w.update(state="done", detail=w["name"])
+                w["at"] = time.time()
+        # safety net: asked by voice, finished without calling say -> read the answer out
+        if name == "Stop" and time.time() - self.owed.pop(folder, 0) < 900:
+            reply = str(e.get("last_assistant_message") or "").split("Jar note:")[0]
+            reply = speakable(reply)
+            if len(reply) > 320:
+                reply = reply[:320].rsplit(" ", 1)[0] + "... the rest is on your screen."
+            if TEST:
+                print("said:", ascii_text(reply), flush=True)
+            if reply:
+                threading.Thread(target=self.say, args=(reply,), daemon=True).start()
+        if finished:
+            self.chime("done")
+        self.render()
+
+    # ---- permission requests
+    @property
+    def approve(self):
+        return APPROVE_FLAG.exists()
+
+    @approve.setter
+    def approve(self, on):
+        APPROVE_FLAG.write_text("") if on else APPROVE_FLAG.unlink(missing_ok=True)
+
+    def redraw(self):
+        try:
+            self.last_face = None
+            self.render()
+        except RuntimeError:
+            pass  # this board is off
+
+    def look_here(self, tool):
+        self.chime("ask")
+        try:
+            self.show_for(8, "ask", "Look here", f"{tool} needs you at the keyboard")
+        except RuntimeError:
+            pass
+
+    def new_ask(self, e):
+        return {"event": threading.Event(), "answer": None, "at": time.time(), "sid": e.get("session_id") or "?",
+                "call": (e.get("tool_name"), e.get("tool_input")), "ref": e.get("raoul_ask") or secrets.token_hex(8),
+                "button": False}
+
+    def cancel_ask(self, ref):
+        ask = self.ask
+        if ask and ask["ref"] == ref:
+            ask["event"].set()
+
+    def ask_touch(self, e, tool, text, folder):
+        """The Core2: Allow and Deny on the glass, and only when the whole request is in front of you."""
+        rows = exact_rows(text)
+        if rows is None or tool not in TOUCH_TOOLS or (e.get("tool_input") or {}).get("dangerouslyDisableSandbox"):
+            self.look_here(tool)
+            return None
+        if not self.board.connected.is_set() or not self.ask_lock.acquire(blocking=False):
+            return None
+        try:
+            ask, number = self.new_ask(e), secrets.randbits(32)
+            fr = self.voice.lang == "fr"
+            while not self.board.taps.empty():
+                self.board.taps.get()
+            self.chime("ask")
+            with self.state_lock:
+                self.ask = ask
+                self.board.send("R", struct.pack("<I", number) + "\t".join((
+                    f"{tool} ?" if fr else f"{tool}?", screen_text(folder)[:24], "Refuser" if fr else "Deny",
+                    "Autoriser" if fr else "Allow", "\n".join(rows))).encode())
+            while time.time() < ask["at"] + ASK_SECONDS and not ask["event"].is_set():
+                try:
+                    tap = self.board.taps.get(timeout=0.1)
+                except queue.Empty:
+                    continue
+                # it must answer this very question, and not come before anyone could have read it
+                if len(tap) == 5 and struct.unpack_from("<I", tap)[0] == number and time.time() > ask["at"] + 0.6:
+                    ask["answer"] = "allow" if tap[4] == 1 else "deny"
+                    break
+            print(f"permission {tool}: {ask['answer'] or 'keyboard'} (touch) {time.strftime('%H:%M:%S')}", flush=True)
+            if ask["answer"]:
+                self.chime("done" if ask["answer"] == "allow" else "switch")
+            return ask["answer"]
+        except RuntimeError:
+            return None
+        finally:
+            self.ask = None
+            self.ask_lock.release()
+            self.redraw()
+
+    def permission(self, e):
+        """Returns "allow", "deny" or None (answer at the keyboard).
+
+        This board answers with its button, the second Raoul (if any) with its touch screen: first answer wins.
+        """
+        tool, args = e.get("tool_name", "?"), e.get("tool_input") or {}
+        text = str(args.get("command") or args.get("file_path") or args.get("url") or json.dumps(args))
+        shown = screen_text(text)
+        folder = os.path.basename(str(e.get("cwd") or ""))
+        camera = own_tool(tool) and tool.endswith("__see")
+        if camera:  # the camera: you decide with the button
+            text = shown = "Claude wants a photo"
+        elif tool in ("AskUserQuestion", "ExitPlanMode") or own_tool(tool):
+            return None
+        if self.muted:
+            return None
+        if not self.approve:  # only say that you are wanted
+            self.look_here(tool)
+            return None
+        if CORE2:
+            return self.ask_touch(e, tool, text, folder)
+        # never approve what cannot be read in full
+        button = self.board.connected.is_set() and len(text) <= ASK_CHARS and "\n" not in text \
+            and shown == text and len(textwrap.wrap(shown, 26)) <= 2
+        peer = bool(os.environ.get("RAOUL_MIRROR"))
+        if not button and not peer:
+            self.look_here(tool)
+            return None
+        if not self.ask_lock.acquire(blocking=False):
+            return None
+        ask = self.new_ask(e)
+        ask["button"] = button
+        try:
+            self.ask = ask
+            if peer:
+                def touch():
+                    got = peer_post("/permission", {**e, "raoul_ask": ask["ref"]}, ASK_SECONDS + 4)
+                    decision = (got or {}).get("decision")
+                    if decision in ("allow", "deny") and not ask["event"].is_set():
+                        ask["answer"] = decision
+                        ask["event"].set()
+                    elif not button:  # nobody else can answer
+                        ask["event"].set()
+
+                threading.Thread(target=touch, daemon=True).start()
+            try:
+                self.chime("ask")
+                with self.state_lock:
+                    if button:
+                        self.face("ask", "Photo?" if camera else f"{tool}?"[:18], shown,
+                                  f"{folder[:10]}: 2x=yes hold=no", ASK_SECONDS, force=True)
+                    else:
+                        self.face("ask", "Look here", f"{tool} needs you at the keyboard", force=True)
+            except RuntimeError:
+                pass  # this board is off: the other one may still answer
+            ask["event"].wait(ASK_SECONDS)
+            print(f"permission {tool}: {ask['answer'] or 'keyboard'} {time.strftime('%H:%M:%S')}", flush=True)
+            return ask["answer"]
+        finally:
+            self.ask = None
+            self.ask_lock.release()
+            if peer:
+                threading.Thread(target=peer_post, args=("/cancel-ask", {"ref": ask["ref"]}), daemon=True).start()
+            self.redraw()
+
+    # ---- sound out
+    def stream(self, pcm, pages=()):
+        """Send audio slightly ahead of real time; pages = [(at_seconds, text)] subtitles."""
+        pcm = (np.frombuffer(pcm, np.int16) * min(1.0, self.volume)).astype(np.int16).tobytes()
+        start, step, pages = time.time(), 2048, list(pages)
+        length = len(pcm) / (2 * RATE)
+        off = 0
+        while time.time() - start < length + 0.25:
+            if self.stop_talking.is_set():
+                self.board.send("Q")
+                return
+            while pages and time.time() - start >= pages[0][0]:
+                self.face("speak", "Raoul", pages.pop(0)[1])
+            if off < len(pcm) and off / (2 * RATE) - (time.time() - start) < 0.3:
+                self.board.send("P", pcm[off:off + step])
+                off += step
+            else:
+                time.sleep(0.02)
+
+    def chime(self, name):
+        if self.muted and name != "mute":
+            return
+
+        def play():
+            with self.io_lock:
+                self.stop_talking.clear()
+                self.mute_until = time.time() + 3
+                try:
+                    self.stream(sounds.get(name))
+                except RuntimeError:
+                    pass
+                self.mute_until = time.time() + 0.25
+
+        threading.Thread(target=play, daemon=True).start()
+
+    def say(self, text, lang=None, follow=True):
+        text = speakable(text)
+        if not text:
+            return
+        pcm = self.voice.synth(text, lang)
+        seconds = len(pcm) / (2 * RATE)
+        words = textwrap.wrap(screen_text(text), 26)
+        chunks = ["\n".join(words[i:i + 2]) for i in range(0, len(words), 2)] or [""]
+        total, at, pages = sum(map(len, chunks)) or 1, 0.0, []
+        for c in chunks:  # subtitle pages follow the voice
+            pages.append((at, c))
+            at += seconds * len(c) / total
+        self.last_said = (text, lang)
+        with self.io_lock:
+            self.stop_talking.clear()
+            self.talking.set()
+            self.follow_until = 0
+            self.poke()
+            try:
+                self.face("speak", "Raoul", chunks[0])
+                self.stream(pcm, pages)
+            finally:
+                self.mute_until = time.time() + 0.35
+                self.talking.clear()
+                self.override = None
+                if follow and not self.stop_talking.is_set() and not self.muted:
+                    self.follow_until = time.time() + FOLLOW_UP
+                self.render()
+
+    # ---- the eye
+    def see(self, full=False, caption="What I see"):
+        if CORE2:
+            raise RuntimeError("this Raoul has no camera")
+        with self.io_lock:
+            self.stop_talking.clear()
+            self.talking.set()  # nothing else touches the screen or listens meanwhile
+            try:
+                self.poke()
+                self.refused, self.countdown = False, True
+                self.face("look", "Smile!", "BOOT to refuse")
+                self.stream(sounds.get("count"))
+                self.countdown = False
+                if self.refused:
+                    raise RuntimeError("the user refused the photo with the button")
+                while not self.board.images.empty():
+                    self.board.images.get()
+                self.board.send("S", bytes([full]))
+                jpg = self.board.images.get(timeout=25)
+                if jpg[:2] != b"\xff\xd8":
+                    raise RuntimeError("the camera returned no picture")
+                self.stream(sounds.get("shutter"))
+                img = Image.open(BytesIO(jpg))
+                if ROTATE:
+                    img = img.rotate(ROTATE, expand=True)
+                    out = BytesIO()
+                    img.save(out, "JPEG", quality=92)
+                    jpg = out.getvalue()
+                shots = HERE / "shots"
+                shots.mkdir(exist_ok=True)
+                path = shots / time.strftime("%Y%m%d-%H%M%S.jpg")
+                path.write_bytes(jpg)
+                small = Image.new("RGB", (200, 150))
+                thumb = img.convert("RGB")
+                thumb.thumbnail((200, 150))
+                small.paste(thumb, ((200 - thumb.width) // 2, (150 - thumb.height) // 2))
+                a = np.asarray(small, np.uint16)
+                rgb565 = ((a[..., 0] >> 3) << 11 | (a[..., 1] >> 2) << 5 | a[..., 2] >> 3).astype(">u2").tobytes()
+                for off in range(0, len(rgb565), 2000):  # paced: the board must keep up
+                    self.board.send("G", struct.pack("<I", off) + rgb565[off:off + 2000])
+                    time.sleep(0.012)
+            finally:
+                self.countdown = False
+                self.talking.clear()
+                self.mute_until = time.time() + 0.3
+                self.last_face = None
+        self.show_for(6, "photo", caption)
+        return path
+
+    # ---- a question with choices
+    def show_choice(self):
+        c = self.choice
+        if c:
+            self.face("ask", "Choose", c["options"][c["at"]],
+                      f"{c['at'] + 1}/{len(c['options'])}  2x=pick", force=True)
+
+    def choose(self, question, options, lang=None):
+        """Read the question and choices, then wait for the button or a spoken answer. None if neither."""
+        options = [str(o)[:52] for o in options][:6]
+        if len(options) < 2:
+            raise ValueError("give at least two options")
+        if not self.ask_lock.acquire(timeout=1):
+            raise RuntimeError("Raoul is already asking something")
+        try:
+            self.say(f"{question} {'. '.join(options)}.", lang, follow=False)
+            choice = {"options": options, "at": 0, "event": threading.Event(), "answer": None}
+            with self.state_lock:
+                self.choice = choice
+            self.show_choice()
+            choice["event"].wait(30)
+            return choice["answer"]
+        finally:
+            self.choice = None
+            self.ask_lock.release()
+            self.render()
+
+    def pick(self, text):
+        """Match speech against the choices: by words, or by number."""
+        c = self.choice
+        norm = lambda s: " ".join(re.findall(r"[a-z0-9]+", ascii_text(s).lower()))
+        said = norm(WAKE.sub("", text))
+        numbers = [("one", "first", "un", "premier", "premiere", "1"), ("two", "second", "deux", "deuxieme", "2"),
+                   ("three", "third", "trois", "troisieme", "3"), ("four", "fourth", "quatre", "4"),
+                   ("five", "cinq", "5"), ("six", "6")]
+        for i, option in enumerate(c["options"]):
+            word = norm(option)
+            short = set(said.split()) - {"the", "number", "option", "le", "la", "numero", "one"}
+            if said and (word and word in said or short & set(numbers[i]) or said in numbers[i]):
+                c["answer"] = option
+                c["event"].set()
+                return True
+        return False
+
+    # ---- things Raoul answers by himself
+    def local_command(self, text):
+        t = ascii_text(text).lower().strip(" .!?")
+        fr = self.voice.lang == "fr"
+        to = re.fullmatch(r"(?:(?:can you |peux[- ]tu )?(?:speak|talk|switch to|answer in|in|by|en|par(?:le[rz]?)?|passe en|reponds en)"
+                          r"(?: the| en| le| l')? ?)(english|anglais|french|francais)(?: please| s'il te plait)?", t)
+        if to:
+            self.voice.lang = "en" if to.group(1) in ("english", "anglais") else "fr"
+            print("language:", self.voice.lang, flush=True)
+            self.send_settings()
+            self.say("Okay, I'm listening in English." if self.voice.lang == "en" else "D'accord, je t'écoute en français.",
+                     self.voice.lang)
+        elif re.fullmatch(r"(what time is it|what's the time|quelle heure est.?il|il est quelle heure)", t):
+            self.say(f"Il est {time.strftime('%H heures %M')}." if fr else f"It is {time.strftime('%H:%M')}.")
+        elif re.fullmatch(r"(stop|quiet|shut up|tais[- ]toi|silence|chut)", t):
+            self.stop_talking.set()
+            self.follow_until, self.override = 0, None
+            self.render()
+        elif re.fullmatch(r"(mute|stop listening|arrete d'ecouter|coupe le micro)", t):
+            self.set_muted(True)
+        elif re.fullmatch(r"(repeat( that)?|say (that|it) again|repete|redis( le| ca)?)", t):
+            if self.last_said:
+                self.say(*self.last_said)
+            else:
+                self.say("Rien a repeter." if fr else "I have not said anything yet.", follow=False)
+        elif len(t) < 40 and re.search(r"\b(dance|danse|party|fais la fete)\b", t):
+            self.chime("party")
+            self.show_for(6, "party", "Party!", "")
+        elif re.match(r"(read( me)? (a|the) note|lis([- ]moi)? (une|la) note|jar note|a note from the jar)", t):
+            self.read_note()
+        elif re.fullmatch(r"(approvals? off|(turn off|disable|stop) (the )?(touch |button )?approvals?|"
+                          r"(desactive|coupe|arrete) (les )?(validations|approbations|autorisations))", t):
+            self.approve = False  # by voice only off: back on takes hubctl.py approve on
+            if self.ask:
+                self.ask["event"].set()
+            self.say("D'accord, plus de validations." if fr else "Approvals are off.", follow=False)
+        elif intercom_message(text):
+            self.send_message(intercom_message(text))
+        elif level_command(text):
+            self.set_level(*level_command(text))
+        elif re.fullmatch(r"(take a (picture|photo|selfie)|prends une (photo|image))", t):
+            self.see()
+        else:
+            return False
+        return True
+
+    brightness = 80  # percent
+
+    def set_level(self, what, to):
+        fr = self.voice.lang == "fr"
+        now = round(self.volume * 100) if what == "volume" else self.brightness
+        if to == "up":
+            new = min(100, round(now * 1.6) if what == "volume" else now + 20)
+        elif to == "down":
+            new = max(15, round(now / 1.6)) if what == "volume" else max(10, now - 20)
+        else:
+            new = max(15 if what == "volume" else 10, to)
+        if what == "volume":
+            self.volume = new / 100
+        else:
+            self.brightness = new
+        self.send_settings()
+        SETTINGS.write_text(json.dumps({"volume": round(self.volume * 100), "brightness": self.brightness}))
+        if new == now and to in ("up", "down"):
+            word = ("maximum" if to == "up" else "minimum")
+            return self.say(f"C'est d\u00e9j\u00e0 au {word}." if fr else f"Already at the {word}.", follow=False)
+        name = ("Volume" if what == "volume" else "Luminosit\u00e9") if fr else what.capitalize()
+        self.say(f"{name} \u00e0 {new} pour cent." if fr else f"{name} {new} percent.", follow=False)
+
+    def load_settings(self):
+        try:
+            saved = json.loads(SETTINGS.read_text())
+            self.volume, self.brightness = saved["volume"] / 100, saved["brightness"]
+        except (OSError, ValueError, KeyError):
+            pass
+
+    timers = None  # extras.Timers, set when running for real
+
+    def announce(self, text, card, times=1):
+        """Say something nobody asked for: a timer, an alert. The card stays up with it."""
+        for _ in range(times):
+            self.card = (*card, time.time() + 30)
+            self.chime("boot")
+            time.sleep(1)
+            self.say(text, follow=False)
+        self.show_for(20, "idle", card[1], card[2])
+
+    def send_message(self, message):
+        """Intercom: the other Raoul says it aloud. Words go one way; no microphone is opened over there."""
+        fr = self.voice.lang == "fr"
+        got = peer_post("/announce", {"text": message, "lang": language_of(message, self.voice.lang)})
+        if got and got.get("ok"):
+            self.say("C'est transmis." if fr else "Passed on.", follow=False)
+        else:
+            self.say("L'autre Raoul n'est pas l\u00e0." if fr else "The other Raoul is not there.", follow=False)
+
+    def receive_message(self, message, lang=None):
+        message = speakable(message)[:300]
+        if not message or not self.board.connected.is_set():
+            return False
+
+        def play():
+            end = time.time() + ASK_SECONDS
+            while self.ask and time.time() < end:  # never cover a question waiting for an answer
+                time.sleep(0.2)
+            try:
+                self.card = None
+                self.override = ("idle", "Message", message, time.time() + 25)
+                self.chime("boot")
+                time.sleep(1)
+                self.say(message, lang, follow=False)
+            except RuntimeError:
+                pass
+
+        threading.Thread(target=play, daemon=True).start()
+        return True
+
+    def send_settings(self):
+        self.board.send("V", bytes([self.brightness, self.voice.lang == "fr"]))
+
+    def read_note(self):
+        try:
+            note = random.choice(json.loads(NOTES_FILE.read_text(encoding="utf-8")))
+            text = note["text"]
+        except (OSError, ValueError, IndexError, KeyError):
+            return self.say("The jar is empty.", "en")
+        self.show_for(3, "wave", "From the jar", str(note.get("project", "")))
+        time.sleep(1.2)
+        self.say(text, "en")
+
+    def set_muted(self, muted):
+        self.muted, self.follow_until, self.override = muted, 0, None
+        self.chime("mute" if muted else "wake")
+        self.render()
+
+    # ---- listening
+    def gesture(self, clicks, held, started=0.0):
+        c = self.choice
+        if c:
+            if clicks >= 2:
+                c["answer"] = c["options"][c["at"]]
+                c["event"].set()
+                self.chime("sent")
+            elif clicks == 1:
+                c["at"] = (c["at"] + 1) % len(c["options"])
+                self.show_choice()
+            return
+        ask = self.ask
+        if ask and (started < ask["at"] + 0.6 or not ask["button"]):
+            return
+        if ask:
+            if clicks >= 2:
+                ask["answer"] = "allow"
+            elif held:
+                ask["answer"] = "deny"
+            ask["event"].set()
+            self.chime("done" if ask["answer"] == "allow" else "switch")
+        elif clicks >= 3:
+            self.next_session()
+        elif clicks == 2:
+            self.set_muted(not self.muted)
+        elif clicks == 1:
+            self.stop_talking.set()
+            self.follow_until, self.override = 0, None
+            self.render()
+
+    def listen_forever(self):
+        """Cut the mic stream into utterances: by button, or by loudness plus the wake word."""
+        pre, clip = deque(maxlen=20), bytearray()
+        floor, loud, quiet, recording = 200.0, 0, 0, False
+        down_at, clicks, click_at, held, first = None, 0, 0.0, False, 0.0
+        claps, onset = deque(maxlen=2), 0
+        early, worker = None, ThreadPoolExecutor(1)  # writes the words down while we wait out the pause
+        while not self.quit.is_set():
+            try:
+                now = time.time()
+                while not self.board.button.empty():
+                    pressed = self.board.button.get()
+                    print(f"button {'down' if pressed else 'up'} {time.strftime('%H:%M:%S')}", flush=True)
+                    if pressed and self.countdown:
+                        self.refused = True
+                        self.stop_talking.set()
+                        continue
+                    if pressed:
+                        down_at, held = now, False
+                        if not self.ask:
+                            recording, clip = False, bytearray()
+                    elif down_at:
+                        duration, down_at = now - down_at, None
+                        if held:
+                            held = False
+                            self.heard(bytes(clip), need_wake=False)
+                        elif duration < 0.35 or (self.ask and duration < 1.2):
+                            first = now - duration if not clicks else first
+                            clicks, click_at = clicks + 1, now
+                if down_at and not held and now - down_at >= (1.2 if self.ask else 0.35):
+                    if self.ask:
+                        down_at = None
+                        self.gesture(0, True, now - 1.2)
+                    elif not self.muted:
+                        held = True
+                        self.stop_talking.set()
+                        self.follow_until = 0
+                        self.poke()
+                        self.face("listen", "Listening", "release to send")
+                if clicks and not down_at and now - click_at > 0.4:
+                    n, clicks = clicks, 0
+                    self.gesture(n, False, first)
+                try:
+                    chunk = self.board.audio.get(timeout=0.05)
+                except queue.Empty:
+                    continue
+                if down_at and not self.ask and not self.muted:
+                    clip += chunk
+                    continue
+                if self.muted or self.ask or self.talking.is_set() or time.time() < self.mute_until:
+                    pre.clear()
+                    claps.clear()
+                    recording, loud, onset = False, 0, 0
+                    continue
+                x = np.frombuffer(chunk, np.int16).astype(np.float32)
+                level = float(np.sqrt(np.mean((x - x.mean()) ** 2))) if len(x) else 0.0
+                voiced = level > max(350.0, floor * 3)
+                if not recording:
+                    # two sharp claps: say hello
+                    # a clap is very loud and gone within 100 ms; speech and our own jingles are not
+                    if level > 3500 and level > floor * 12 and not onset and loud == 0:
+                        onset = now
+                    clapped = bool(onset) and level < 1200 and now - onset < 0.1
+                    if onset and (clapped or now - onset >= 0.1):
+                        print(f"bang {'short: clap' if clapped else 'too long: ignored'}, after {level:.0f} "
+                              f"{time.strftime('%H:%M:%S')}", flush=True)
+                        onset = 0
+                    if clapped:
+                        if claps and now - claps[-1] > 1.0:
+                            claps.clear()
+                        claps.append(now)
+                        if len(claps) == 2 and claps[1] - claps[0] > 0.15 and now > self.mute_until + 2:
+                            claps.clear()
+                            pre.clear()
+                            loud = 0
+                            self.poke()
+                            self.chime("wake")
+                            print("two claps: waving", flush=True)
+                            self.show_for(3, "wave", "Hello!", "I heard you clap")
+                            continue
+                    pre.append(chunk)
+                    if not voiced:
+                        floor = min(2000.0, 0.99 * floor + 0.01 * level)
+                    loud = loud + 1 if voiced else 0
+                    if loud >= 5:
+                        recording, clip, quiet = True, bytearray(b"".join(pre)), 0
+                        if time.time() < self.follow_until:
+                            self.follow_until = time.time() + 30  # do not expire while you speak
+                            self.face("listen", "Listening", "")
+                else:
+                    clip += chunk
+                    quiet = 0 if voiced else quiet + 1
+                    if voiced and early:  # you were not done: forget that draft
+                        early.cancel()
+                        early = None
+                    elif quiet == 10:  # 0.2 s of silence: you may be done
+                        early = worker.submit(self.voice.transcribe, bytes(clip))
+                    if quiet >= 30 or len(clip) > 20 * 2 * RATE:  # 0.6 s of silence
+                        recording, loud = False, 0
+                        self.heard(bytes(clip), need_wake=not time.time() < self.follow_until, draft=early)
+                        early = None
+            except Exception as e:  # keep listening whatever happens
+                print("listen error:", repr(e), flush=True)
+                recording = False
+                time.sleep(1)
+
+    def heard(self, pcm, need_wake, draft=None):
+        if len(pcm) < RATE:  # under half a second
+            if not need_wake:
+                self.follow_until = 0
+            return self.render()
+        if not need_wake:
+            self.face("think", "Hmm...", "")
+        text = draft.result() if draft else self.voice.transcribe(pcm)
+        self.card = None
+        if self.choice:  # only an answer to the question counts; holding the button allows a free one
+            if not self.pick(text) and not need_wake and text:
+                self.choice["answer"] = text
+                self.choice["event"].set()
+            return self.show_choice()
+        m = WAKE.match(text)
+        if need_wake and not m:
+            return self.render()  # not for us: dropped, never stored or printed
+        text = text[m.end():].strip() if m else text
+        self.follow_until = 0
+        if not re.search(r"\w", text):
+            if need_wake:
+                self.say("Oui ?" if self.voice.lang == "fr" else "Yes?")
+            return self.render()
+        self.poke()
+        self.override = None
+        if self.local_command(text):
+            return
+        target = self.route(text)
+        print(f"heard -> {target}: {text}", flush=True)
+        if target == "nobody":
+            self.say("No Claude session is connected.", "en", follow=False)
+        elif target == "deaf":
+            self.say("That session is not listening. Ask it to listen.", "en", follow=False)
+        elif target == "switched":
+            self.chime("switch")
+            self.show_for(2.5, "wave", self.sessions[self.active]["name"], "now listening to you")
+        else:
+            self.chime("sent")
+            self.show_for(30, "think", "Sent!", text)
+
+    def run(self):
+        while not self.quit.wait(0.5):
+            try:
+                if not self.board.connected.is_set():
+                    self.last_face = None  # redraw when the board is back
+                    continue
+                self.expire()
+                self.render()
+            except RuntimeError:
+                self.last_face = None
+
+
+def make_handler(hub, token):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def reply(self, obj, code=200):
+            body = json.dumps(obj).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            # the token header keeps web pages and other users off the microphone and camera
+            if self.headers.get("X-Raoul-Token") != token:
+                return self.reply({"error": "bad token"}, 403)
+            try:
+                a = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+                if self.path == "/transcribe":
+                    return self.reply({"text": hub.voice.transcribe(base64.b64decode(a["pcm"]))})
+                if self.path == "/quit":
+                    hub.quit.set()
+                    return self.reply({"ok": True})
+                if self.path == "/event":
+                    hub.mirror(a)  # first: it must not depend on this board being there
+                    hub.event(a)
+                    return self.reply({"ok": True})
+                if self.path == "/approve":
+                    hub.approve = bool(a.get("on"))
+                    return self.reply({"on": hub.approve})
+                if self.path == "/permission":
+                    return self.reply({"decision": hub.permission(a)})
+                if self.path == "/announce":
+                    return self.reply({"ok": hub.receive_message(a.get("text", ""), a.get("lang"))})
+                if self.path == "/cancel-ask":
+                    hub.cancel_ask(a.get("ref"))
+                    return self.reply({"ok": True})
+                if self.path == "/screen":  # a picture of the little screen, for testing
+                    while not hub.board.shots.empty():
+                        hub.board.shots.get()
+                    hub.board.send("X")
+                    raw = np.frombuffer(hub.board.shots.get(timeout=20), ">u2").reshape((240, 320) if CORE2 else (280, 240))
+                    rgb = np.dstack(((raw >> 11) << 3, (raw >> 5 & 63) << 2, (raw & 31) << 3)).astype(np.uint8)
+                    path = HERE / ("screen-core2.png" if CORE2 else "screen.png")
+                    Image.fromarray(rgb).save(path)
+                    return self.reply({"path": str(path)})
+                if self.path == "/status":
+                    now = time.time()
+                    link = hub.board.link
+                    return self.reply({"board": hub.board.connected.is_set(), "muted": hub.muted,
+                                       "link": link.name if link else None, "device": hub.board.status, "sessions": [
+                        {"name": s["name"], "hearing": s["hears_until"] > now, "active": k == hub.active}
+                        for k, s in hub.sessions.items()]})
+                if self.path == "/inject" and TEST:
+                    return self.reply({"to": "local" if hub.local_command(a["text"]) else hub.route(a["text"])})  # as speech goes
+                wait = min(float(a.get("wait", 0)), 25) if self.path == "/poll" else 0
+                s, _ = hub.register(a["session"], a.get("name", "claude"), wait)
+                if self.path == "/poll":
+                    try:
+                        text = s["inbox"].get(timeout=wait) if wait else s["inbox"].get_nowait()
+                    except queue.Empty:
+                        text = None
+                    s["seen"] = time.time()
+                    return self.reply({"text": text})
+                if self.path == "/choose":
+                    hub.owed.pop(a.get("name"), None)
+                    return self.reply({"answer": hub.choose(a["question"], a["options"], a.get("lang"))})
+                if self.path == "/say":
+                    hub.owed.pop(a.get("name"), None)
+                    if TEST:
+                        print("said:", ascii_text(a["text"]), flush=True)
+                    hub.say(a["text"], a.get("lang"))
+                elif self.path == "/timer":
+                    if a.get("cancel") is not None:
+                        hub.timers.cancel(a["cancel"])
+                    elif not hub.timers.add(a["when"], a["label"]):
+                        return self.reply({"error": "bad time"}, 400)
+                    hub.render()
+                elif self.path == "/card":
+                    hub.card = (a["icon"], a["value"], a.get("label", ""), time.time() + 20)
+                    hub.show_for(20, "idle", a["value"], a.get("label", ""))
+                elif self.path == "/update":  # new board firmware, from a file on this machine
+                    data = pathlib.Path(a["path"]).read_bytes()
+                    for off in range(0, len(data), 4096):
+                        hub.board.send("U", struct.pack("<II", off, len(data)) + data[off:off + 4096])
+                    return self.reply({"sent": len(data)})
+                elif self.path == "/show":
+                    hub.poke()
+                    hub.show_for(20, a.get("mood", "idle"), a["title"], a.get("body", ""))
+                elif self.path == "/see":
+                    path = hub.see(bool(a.get("full")))  # the picture itself too: the hub may be on another PC
+                    return self.reply({"path": str(path), "data": base64.b64encode(path.read_bytes()).decode()})
+                else:
+                    return self.reply({"error": "unknown"}, 404)
+                self.reply({"ok": True})
+            except Exception as e:
+                self.reply({"error": str(e) or type(e).__name__}, 500)
+
+    return Handler
+
+
+class Server(ThreadingHTTPServer):
+    allow_reuse_address = os.name != "nt"  # Windows would let two hubs share the port; Linux only skips the wait
+
+
+def main():
+    if not TOKEN_FILE.exists():
+        TOKEN_FILE.write_text(secrets.token_hex(24))
+    try:
+        server = Server(("127.0.0.1", PORT_HTTP), BaseHTTPRequestHandler)
+    except OSError:
+        print("a Raoul hub is already running", flush=True)
+        return 1
+    print("loading speech models...", flush=True)
+    hub = Hub()
+    server.RequestHandlerClass = make_handler(hub, TOKEN_FILE.read_text())
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    hub.board.connected.wait(10)
+    try:
+        hub.override = ("wave", "Hello!", "I am Raoul", time.time() + 4)
+        hub.render()
+        hub.chime("boot")
+    except RuntimeError as e:
+        print(e, flush=True)
+    threading.Thread(target=hub.listen_forever, daemon=True).start()
+    hub.timers = extras.Timers()
+    threading.Thread(target=extras.watch, args=(hub,), daemon=True).start()
+    print("raoul hub ready", flush=True)
+    try:
+        hub.run()
+    except KeyboardInterrupt:
+        pass
+    try:
+        hub.face("sleep", "Bye", "the hub is off", "", force=True)
+    except RuntimeError:
+        pass
+    print("raoul hub stopped", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

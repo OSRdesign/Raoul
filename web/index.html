@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Raoul: flash your board</title>
+<script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
+<style>
+  body{max-width:640px;margin:40px auto;padding:0 20px;font:16px/1.6 system-ui,sans-serif}
+  section{border:1px solid #ccc;border-radius:10px;padding:16px 20px;margin:16px 0}
+  @media (prefers-color-scheme:dark){body{background:#121110;color:#ece8e1}section{border-color:#3a352f}}
+</style>
+</head>
+<body>
+<h1>Put Raoul on your board</h1>
+<p>Plug the board into this computer by USB, choose it below, and pick its serial port. Use Chrome or Edge.
+This <b>replaces the firmware</b> on the board. Nothing else to install.</p>
+<section><h2>LAFVIN ESP32-S3 1.69"</h2><esp-web-install-button manifest="manifest-lafvin.json"></esp-web-install-button></section>
+<section><h2>M5Stack Core2</h2><esp-web-install-button manifest="manifest-core2.json"></esp-web-install-button></section>
+<p>If the port does not appear or connecting fails, hold BOOT while plugging the cable in.</p>
+<p>Then, in Claude Code: <code>/raoul:setup</code>.</p>
+<p>Unofficial hobby project, not made or endorsed by Anthropic.</p>
+</body>
+</html>

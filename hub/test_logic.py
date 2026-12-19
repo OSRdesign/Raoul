@@ -1,0 +1,347 @@
+"""Button gestures, approvals, claps and Raoul's own commands, against a simulated board and recognizer."""
+import queue, threading, time
+
+import numpy as np
+
+from hub import Hub
+import pathlib, sys, tempfile
+sys.modules["hub"].SETTINGS = pathlib.Path(tempfile.mkdtemp()) / "settings.json"  # never the real one
+sys.modules["hub"].APPROVE_FLAG = sys.modules["hub"].SETTINGS.parent / "approve.on"
+import os
+os.environ.pop("RAOUL_MIRROR", None)
+
+
+class FakeBoard:
+    def __init__(self):
+        self.audio, self.button, self.images = queue.Queue(), queue.Queue(), queue.Queue()
+        self.taps = queue.Queue()
+        self.sent, self.connected = [], threading.Event()
+        self.connected.set()
+
+    def send(self, kind, data=b""):
+        self.sent.append((kind, data))
+
+    def faces(self):
+        return [d.decode().split("\t")[0] + ":" + d.decode().split("\t")[1] for k, d in self.sent if k == "F"]
+
+
+class FakeVoice:
+    lang, text, said = "en", "", []
+
+    def transcribe(self, pcm):
+        return self.text
+
+    def synth(self, text, lang=None):
+        self.said.append(text)
+        return b"\0\0" * 1600
+
+
+board, voice = FakeBoard(), FakeVoice()
+hub = Hub(board, voice)
+hub.approve = True
+threading.Thread(target=hub.listen_forever, daemon=True).start()
+rng = np.random.default_rng(5)
+frame = lambda amp: rng.normal(0, amp, 320).astype(np.int16).tobytes()
+failures = []
+
+
+def check(name, ok):
+    print("ok  " if ok else "FAIL", name)
+    if not ok:
+        failures.append(name)
+
+
+def feed(amp, n):
+    for _ in range(n):
+        board.audio.put(frame(amp))
+        time.sleep(0.02)
+
+
+def press(seconds, amp=60):
+    board.button.put(1)
+    feed(amp, max(1, int(seconds / 0.02)))
+    board.button.put(0)
+    feed(60, 3)
+
+
+def clicks(n):
+    for _ in range(n):
+        press(0.08)
+        time.sleep(0.05)
+    feed(60, 35)
+
+
+def approval(gesture, command="git push origin main"):
+    out = []
+    t = threading.Thread(target=lambda: out.append(hub.permission(
+        {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": "C:/x/demo"})))
+    t.start()
+    time.sleep(0.9)
+    gesture()
+    t.join(25)
+    return out[0] if out else "stuck"
+
+
+time.sleep(2.2)
+hub.register("a", "alpha", wait=20)
+hub.register("b", "beta", wait=20)
+hub.register("a", "alpha", wait=20)
+
+check("double press approves", approval(lambda: clicks(2)) == "allow")
+time.sleep(0.6)
+check("holding denies", approval(lambda: press(1.6)) == "deny")
+time.sleep(0.6)
+check("one press hands it back to the keyboard", approval(lambda: clicks(1)) is None)
+time.sleep(0.6)
+board.button.put(1)  # a double press already under way when the question appears
+feed(60, 4)
+board.button.put(0)
+feed(60, 2)
+board.button.put(1)
+feed(60, 2)
+
+
+def finish_press():
+    board.button.put(0)
+    feed(60, 40)
+
+
+out = []
+t = threading.Thread(target=lambda: out.append(hub.permission(
+    {"tool_name": "Bash", "tool_input": {"command": "git push"}, "cwd": "C:/x/demo"})))
+t.start()
+time.sleep(0.1)
+finish_press()
+t.join(25)
+check("presses begun before the question do not approve it", out == [None])
+time.sleep(0.6)
+check("a long command is never asked", hub.permission({"tool_name": "Bash", "cwd": "d",
+      "tool_input": {"command": "rm -rf build && " * 8}}) is None and hub.ask is None)
+check("a two-line command is never asked",
+      hub.permission({"tool_name": "Bash", "cwd": "d", "tool_input": {"command": "ls\nrm x"}}) is None)
+time.sleep(1.5)
+
+before = hub.active
+clicks(3)
+check("triple press switches session", hub.active != before)
+time.sleep(1)
+clicks(2)
+check("double press mutes", hub.muted)
+time.sleep(1)
+clicks(2)
+check("double press unmutes", not hub.muted)
+time.sleep(1.5)
+
+hub.register(hub.active, "x", wait=20)
+voice.text = "what is on my desk"
+press(1.5, amp=900)
+time.sleep(0.5)
+check("hold to talk sends without the wake word",
+      any(s["inbox"].qsize() and s["inbox"].queue[-1] == "what is on my desk" for s in hub.sessions.values()))
+time.sleep(1.5)
+
+total = lambda: sum(s["inbox"].qsize() for s in hub.sessions.values())
+n = total()
+voice.text = "this is just chatting"
+feed(60, 30), feed(900, 40), feed(60, 60)
+check("talk without the wake word is dropped", total() == n)
+voice.text = "Raoul, open the pod bay doors"
+feed(900, 40), feed(60, 60)
+check("talk with the wake word is delivered", total() == n + 1)
+
+time.sleep(1.5)
+hub.override = None
+for text, expect in (("what time is it", "It is "), ("read me a note", ""), ("louder", "Already at the maximum.")):
+    said = len(voice.said)
+    hub.heard(b"\0\0" * 20000, need_wake=False) if False else None
+    voice.text = text
+    hub.heard(b"\0\0" * 20000, need_wake=False)
+    check(f"'{text}' is answered by Raoul himself", len(voice.said) > said and voice.said[-1].startswith(expect))
+    hub.follow_until = 0
+
+time.sleep(3)
+hub.override, hub.mute_until = None, 0
+feed(60, 80)
+mark = len(board.sent)
+feed(9000, 2), feed(60, 12), feed(9000, 2), feed(60, 20)
+check("two claps make him wave", any("heard you clap" in d.decode() for k, d in board.sent[mark:] if k == "F"))
+time.sleep(4)
+hub.override, hub.mute_until = None, 0
+feed(60, 80)
+mark = len(board.sent)
+feed(9000, 40), feed(60, 40)
+check("loud talking is not a clap", not any("heard you clap" in d.decode() for k, d in board.sent[mark:] if k == "F"))
+
+hub.owed["demo"] = time.time()
+said = len(voice.said)
+hub.event({"hook_event_name": "Stop", "session_id": "s", "cwd": "C:/x/demo",
+           "last_assistant_message": "Done. **All** tests pass.\n\nJar note: nothing"})
+time.sleep(1)
+check("a silent answer is read out", len(voice.said) > said and voice.said[-1] == "Done.  All  tests pass.")
+
+# questions with choices
+def ask_choice(act):
+    out = []
+    t = threading.Thread(target=lambda: out.append(hub.choose("Ship when?", ["Today", "Monday", "Never"], "en")))
+    t.start()
+    time.sleep(1.2)
+    act()
+    t.join(35)
+    return out[0] if out else "stuck"
+
+
+def speak(text):
+    voice.text = text
+    hub.mute_until = 0
+    feed(900, 40), feed(60, 60)
+
+
+time.sleep(2)
+check("press moves, double press picks", ask_choice(lambda: (clicks(1), clicks(2))) == "Monday")
+time.sleep(1)
+check("a spoken option is picked", ask_choice(lambda: speak("never")) == "Never")
+time.sleep(1)
+check("a spoken number is picked", ask_choice(lambda: speak("number two")) == "Monday")
+time.sleep(1)
+
+
+def chat_then_pick():
+    speak("I wonder what we eat tonight")
+    check("chat does not answer a question", hub.choice is not None and hub.choice["answer"] is None)
+    speak("today")
+
+
+check("...and a real answer still does", ask_choice(chat_then_pick) == "Today")
+
+time.sleep(2)
+said = len(voice.said)
+hub.say("Remember this.", "en", follow=False)
+hub.heard(b"\0\0" * 20000, need_wake=False) if False else None
+voice.text = "repeat that"
+hub.heard(b"\0\0" * 20000, need_wake=False)
+check("'repeat that' says it again", voice.said[-2:] == ["Remember this.", "Remember this."])
+
+time.sleep(2)
+errors = []
+
+
+def shoot():
+    try:
+        hub.see()
+    except RuntimeError as e:
+        errors.append(str(e))
+
+
+t = threading.Thread(target=shoot)
+t.start()
+time.sleep(0.5)
+board.button.put(1)
+feed(60, 4)
+board.button.put(0)
+t.join(10)
+check("the button refuses a photo", errors and "refused" in errors[0] and not any(k == "S" for k, d in board.sent))
+
+time.sleep(2)
+for text, expect in (("speak English", "en"), ("Parle français.", "fr"), ("parle anglais", "en"), ("speak French", "fr"),
+                     ("par l'anglais.", "en"), ("by the French", "fr")):
+    voice.text = text
+    hub.heard(b"\0\0" * 20000, need_wake=False)
+    check(f"'{text}' switches to {expect}", voice.lang == expect)
+    hub.follow_until = 0
+
+# ---- the Core2's touch screen
+import struct
+import hub as H
+
+H.CORE2 = True
+hub.approve = True
+hub.muted = False
+
+
+def touch(answer, command="git push origin main", tool="Bash", other_id=False, after=0.9, extra=None):
+    out = []
+    before = len(board.sent)
+    e = {"tool_name": tool, "tool_input": {"command": command, **(extra or {})}, "cwd": "C:/x/demo", "session_id": "s1"}
+    t = threading.Thread(target=lambda: out.append(hub.permission(e)))
+    t.start()
+    time.sleep(after)
+    asked = [d for k, d in board.sent[before:] if k == "R"]
+    if asked and answer is not None:
+        number = struct.unpack_from("<I", asked[0])[0]
+        board.taps.put(struct.pack("<IB", number ^ int(other_id), answer))
+    if asked and answer is None:
+        hub.cancel_ask(hub.ask["ref"])
+    t.join(25)
+    return out[0] if out else "stuck", asked
+
+
+got, asked = touch(1)
+check("touch Allow approves", got == "allow" and len(asked) == 1)
+check("touch Deny denies", touch(0)[0] == "deny")
+long = "git log --oneline " + "x" * 80
+got, asked = touch(1, long)
+check("every character of the command is on the screen",
+      got == "allow" and asked[0][4:].decode().split("\t")[4].replace("\n", "") == long)
+check("too long for the box: keyboard", touch(1, "x" * 229) == (None, []))
+check("two lines: keyboard", touch(1, "ls\nrm x") == (None, []))
+check("a character the box cannot show: keyboard", touch(1, "echo \u202e hi") == (None, []))
+check("an edit is never approved by touch", touch(1, "a.py", tool="Write") == (None, []))
+check("outside the sandbox: keyboard", touch(1, extra={"dangerouslyDisableSandbox": True}) == (None, []))
+check("answered at the keyboard: question withdrawn", touch(None)[0] is None and hub.ask is None)
+H.ASK_SECONDS = 2
+check("a tap for another question is ignored", touch(1, other_id=True)[0] is None)
+check("a tap too early to have read it is ignored", touch(1, after=0.2)[0] is None)
+voice.lang = "fr"
+hub.local_command("d\u00e9sactive les validations")
+check("voice turns approvals off", not hub.approve)
+check("off means no buttons", touch(1) == (None, []))
+
+# ---- first board and Core2 asked together
+H.CORE2, H.ASK_SECONDS = False, 20
+voice.lang = "en"
+hub.approve = True
+os.environ["RAOUL_MIRROR"] = "http://peer"
+peer, cancelled = {"decision": "allow", "wait": 0.5}, []
+
+
+def fake_peer(path, obj, timeout=5):
+    if path == "/cancel-ask":
+        return cancelled.append(obj["ref"])
+    time.sleep(peer["wait"])
+    return {"decision": peer["decision"]}
+
+
+H.peer_post = fake_peer
+ask = lambda command: hub.permission({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": "d"})
+check("the Core2 can answer for both", ask("git push") == "allow")
+check("a command too long for the first screen still reaches the Core2", ask("echo " + "y" * 90) == "allow")
+peer.update(decision=None, wait=0.1)
+check("Core2 away, command too long: keyboard at once", ask("echo " + "y" * 90) is None)
+peer.update(decision=None, wait=8)
+check("the first board's button still wins", approval(lambda: clicks(2)) == "allow")
+time.sleep(0.5)
+check("and the Core2 question is withdrawn", len(cancelled) >= 1)
+
+# ---- intercom
+im = H.intercom_message
+for said, message in [("dis \u00e0 la cuisine que c'est pr\u00eat", "c'est pr\u00eat"), ("Dis \u00e0 l'autre qu'on mange.", "on mange."),
+                      ("annonce que le d\u00eener est servi", "le d\u00eener est servi"), ("Annonce, \u00e0 table !", "\u00e0 table !"),
+                      ("r\u00e9ponds que j'arrive", "j'arrive"), ("tell the other one I'm coming", "I'm coming"),
+                      ("tell the kitchen that dinner is ready", "dinner is ready"), ("announce dinner time", "dinner time")]:
+    check(f"intercom: {ascii(said)}", im(said) == message)
+for said in ["dis-moi quelle heure il est", "dis \u00e0 Paul que j'arrive", "r\u00e9ponds en anglais", "tell me a joke",
+             "quelle est la temp\u00e9rature dans la cuisine", "annonce", "dis \u00e0 la session de continuer"]:
+    check(f"not intercom: {ascii(said)}", im(said) is None)
+sent = []
+H.peer_post = lambda path, obj, timeout=5: sent.append((path, obj)) or {"ok": True}
+voice.said.clear()
+check("a message is passed on", hub.local_command("annonce que c'est pr\u00eat") and
+      sent[-1][0] == "/announce" and sent[-1][1]["text"] == "c'est pr\u00eat")
+H.peer_post = lambda *a, **k: None
+hub.local_command("annonce que c'est pr\u00eat")
+check("the other one off: said so", "not there" in voice.said[-1])
+voice.said.clear()
+check("a message received is said aloud", hub.receive_message("on mange") and (time.sleep(3) or voice.said == ["on mange"]))
+
+print("FAILED:" if failures else "all passed", failures or "")
+hub.quit.set()

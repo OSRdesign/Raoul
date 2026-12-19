@@ -1,0 +1,14 @@
+[Unit]
+Description=Raoul hub (speech, screen, board link)
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/raoul-hub
+ExecStart=%h/raoul-hub/.venv/bin/python -u hub.py
+Environment=HF_HUB_DISABLE_TELEMETRY=1 HF_HUB_OFFLINE=1
+EnvironmentFile=-%h/raoul-hub/raoul.env
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target

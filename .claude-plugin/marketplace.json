@@ -1,0 +1,14 @@
+{
+  "name": "raoul",
+  "owner": {
+    "name": "OSRdesign"
+  },
+  "plugins": [
+    {
+      "name": "raoul",
+      "source": "./",
+      "description": "Raoul desk companion"
+    }
+  ],
+  "description": "Raoul, a desk companion for Claude Code"
+}
