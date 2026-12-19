@@ -109,6 +109,7 @@ def main():
     offs.append(at)
     data = struct.pack("<BBH", len(ORDER), FRAMES, OUT) + struct.pack(f"<{len(offs)}I", *offs) + b"".join(blobs)
     (HERE / "mascot.bin").write_bytes(data)
+    (HERE.parents[1] / "firmware_core2" / "assets" / "mascot.bin").write_bytes(data)  # the Core2 embeds its own copy
     sheet.convert("RGB").resize((OUT * FRAMES // 2, OUT * len(ORDER) // 2), Image.LANCZOS).save(HERE / "preview.png")
     print(f"{len(data) // 1024} KB")
 

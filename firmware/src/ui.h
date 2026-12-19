@@ -77,7 +77,6 @@ static uint16_t *shadow;
 static const Look *look = &LOOKS[1];
 static int loadedAnim = -1, shownFrame = -1, mouthNow = 0;
 static uint32_t stateSince = 0, countMs = 0;
-static int fx = 0, fw = 0;
 
 static const uint16_t *uiShadow() { return shadow; }
 
@@ -389,7 +388,7 @@ static void uiPhoto(const uint8_t *buf, uint32_t len) {
   if (len < 4) return;
   uint32_t off;
   memcpy(&off, buf, 4);
-  if (off + len - 4 > 200 * 150 * 2) return;
+  if (off > 200 * 150 * 2 || len - 4 > 200 * 150 * 2 - off) return;  // no sum: off could wrap it
   memcpy(photoMem + off, buf + 4, len - 4);
   if (off + len - 4 == 200 * 150 * 2) {
     lv_img_cache_invalidate_src(&photoDsc);

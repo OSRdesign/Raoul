@@ -1,6 +1,6 @@
 """Accented letters for the screen: LVGL's built-in Montserrat has none, so French would lose them.
 
-Writes accents.h into both firmwares, from the Montserrat file that ships with LVGL.
+Writes common/accents.h (both firmwares), from the Montserrat file that ships with LVGL.
 """
 import pathlib
 
@@ -82,8 +82,7 @@ def main():
   font{n} = lv_font_montserrat_{n};
   font{n}.fallback = &accents{n};
 """ for n in SIZES) + "}\n")
-    for folder in ("firmware", "firmware_core2"):
-        (ROOT / folder / "src/accents.h").write_text(body, encoding="utf-8")
+    (ROOT / "common/accents.h").write_text(body, encoding="utf-8")
     print("accents.h written,", len(body) // 1024, "kB of source")
 
 

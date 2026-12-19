@@ -2,6 +2,8 @@
 import json, os, pathlib, subprocess, sys, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+HUB = pathlib.Path(__file__).resolve().parent.parent / "hub"
+sys.path.insert(0, str(HUB))
 from hub import Hub
 
 h = Hub.__new__(Hub)
@@ -37,7 +39,7 @@ class Fake(BaseHTTPRequestHandler):
 
 srv = ThreadingHTTPServer(("127.0.0.1", 0), Fake)  # a free port: a running hub keeps 8765
 threading.Thread(target=srv.serve_forever, daemon=True).start()
-p = subprocess.Popen([sys.executable, "mcp_server.py"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+p = subprocess.Popen([sys.executable, str(HUB / "mcp_server.py")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
                      env={**os.environ, "RAOUL_CHANNEL": "1", "RAOUL_PORT": str(srv.server_port)})
 for m in ({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
           {"jsonrpc": "2.0", "method": "notifications/initialized"}):

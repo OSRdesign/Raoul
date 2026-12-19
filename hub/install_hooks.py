@@ -1,7 +1,6 @@
-"""Connect Claude Code to Raoul (user settings): activity on the screen, spoken answers, button approvals.
+"""Take out of the user settings what an install made by hand, before the plugin, put there.
 
-    install_hooks.py            add (a copy of settings.json is kept beside it)
-    install_hooks.py --remove   take only Raoul's entries out again
+    install_hooks.py --remove
 """
 import json
 import os
@@ -12,11 +11,8 @@ import sys
 HERE = pathlib.Path(__file__).parent
 CONFIG = pathlib.Path(os.environ.get("CLAUDE_CONFIG_DIR") or pathlib.Path.home() / ".claude")
 SETTINGS = CONFIG / "settings.json"
-EXE = str(HERE / ".venv" / "Scripts" / "python.exe")
 HOOK = str(HERE / "hook.py")
-EVENTS = ["UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "Notification", "Stop",
-          "SessionEnd", "PermissionRequest"]
-ALLOW = ["mcp__raoul__say", "mcp__raoul__show", "mcp__raoul__listen", "mcp__raoul__ask"]  # the camera still asks
+ALLOW = ["mcp__raoul__say", "mcp__raoul__show", "mcp__raoul__listen", "mcp__raoul__ask"]
 
 
 def mine(entry):
@@ -24,33 +20,23 @@ def mine(entry):
 
 
 def main():
-    settings = json.loads(SETTINGS.read_text(encoding="utf-8")) if SETTINGS.exists() else {}
+    if "--remove" not in sys.argv:
+        sys.exit("The plugin adds the hooks itself: /raoul:setup\n" + __doc__)
+    if not SETTINGS.exists():
+        return print("nothing to remove")
+    settings = json.loads(SETTINGS.read_text(encoding="utf-8"))
     backup = SETTINGS.with_name("settings.json.before-raoul")
-    if SETTINGS.exists() and not backup.exists():
+    if not backup.exists():
         shutil.copy(SETTINGS, backup)
-    remove = "--remove" in sys.argv
-    hooks = settings.setdefault("hooks", {})
-    for event in EVENTS:
-        entries = [e for e in hooks.get(event, []) if not mine(e)]
-        if not remove:
-            h = {"type": "command", "command": EXE, "args": [HOOK],
-                 "timeout": 30 if event == "PermissionRequest" else 5}
-            if event not in ("PermissionRequest", "Stop", "SessionEnd", "UserPromptSubmit"):
-                h["async"] = True
-            entries.append({"hooks": [h]})
-        if entries:
-            hooks[event] = entries
-        else:
-            hooks.pop(event, None)
-    allow = settings.setdefault("permissions", {}).setdefault("allow", [])
-    for rule in ALLOW:
-        if remove and rule in allow:
-            allow.remove(rule)
-        elif not remove and rule not in allow:
-            allow.append(rule)
-    SETTINGS.parent.mkdir(parents=True, exist_ok=True)
+    hooks = settings.get("hooks", {})
+    for event in list(hooks):
+        hooks[event] = [e for e in hooks[event] if not mine(e)]
+        if not hooks[event]:
+            del hooks[event]
+    allow = settings.get("permissions", {}).get("allow", [])
+    allow[:] = [r for r in allow if r not in ALLOW]
     SETTINGS.write_text(json.dumps(settings, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    print("removed" if remove else f"installed for {len(EVENTS)} events; previous settings in {backup.name}")
+    print("removed")
 
 
 if __name__ == "__main__":

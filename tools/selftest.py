@@ -1,9 +1,11 @@
 """Acoustic loop: the board speaks, its own mic records, the PC transcribes. Stop the hub first."""
-import threading, time
+import pathlib, sys, threading, time
 
 import numpy as np
 
-from hub import RATE, WAKE, Board, Voice
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "hub"))
+import characters
+from hub import RATE, Board, Voice
 
 board, voice = Board(), Voice()
 for _ in range(60):
@@ -36,5 +38,5 @@ for lang, sentence in (("en", "Raoul, what is the weather like today?"),
     t0 = time.time()
     text = voice.transcribe(bytes(rec))
     print(f"[{lang}] said : {sentence}")
-    print(f"[{lang}] heard: {text!r}  wake={bool(WAKE.match(text))} lang={voice.lang}")
+    print(f"[{lang}] heard: {text!r}  wake={bool(characters.wake_pattern("raoul").match(text))} lang={voice.lang}")
     print(f"      {len(rec) / 2 / RATE:.1f}s recorded, peak={np.abs(x).max()}, transcribed in {time.time() - t0:.1f}s")

@@ -5,15 +5,16 @@ Synthetic speech, so it ranks settings; it does not predict the error rate on a 
 import difflib
 import pathlib
 import re
+import sys
 import time
 
 import numpy as np
 from faster_whisper import WhisperModel
 from piper import PiperVoice, SynthesisConfig
 
+HUB = pathlib.Path(__file__).resolve().parent.parent / "hub"
+sys.path.insert(0, str(HUB))
 from hub import ascii_text
-
-HERE = pathlib.Path(__file__).parent
 SENTENCES = [
     "Raoul, quelles sont les entités de type énergie dans Home Assistant ?",
     "Raoul, redémarre le serveur Home Assistant.",
@@ -28,7 +29,7 @@ HINTS = "Raoul, Home Assistant, prise, salon, salle à manger, garage"
 def clips():
     out, rng = [], np.random.default_rng(3)
     for name, speakers in (("fr_FR-siwis-medium", [None]), ("fr_FR-upmc-medium", ["pierre", "jessica"])):
-        voice = PiperVoice.load(HERE / "voices" / f"{name}.onnx")
+        voice = PiperVoice.load(HUB / "voices" / f"{name}.onnx")
         for speaker in speakers:
             cfg = SynthesisConfig(speaker_id=voice.config.speaker_id_map[speaker]) if speaker else None
             for text in SENTENCES:

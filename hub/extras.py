@@ -91,6 +91,8 @@ class Alerts:
     def check(self, now=None):
         now = time.time() if now is None else now
         config = json.loads(self.path.read_text(encoding="utf-8"))
+        if not config["rules"]:
+            return []  # nothing to watch: do not ask the house for all it knows
         states, out = self.read(), []
         night = quiet(time.strftime("%H:%M", time.localtime(now)), config["quiet_from"], config["quiet_to"])
         for rule in config["rules"]:

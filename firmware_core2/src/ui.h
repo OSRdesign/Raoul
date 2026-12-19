@@ -50,7 +50,6 @@ static uint16_t *shadow;
 static const Look *look = &LOOKS[1];
 static int loadedAnim = -1, shownFrame = -1, mouthNow = 0;
 static uint32_t stateSince = 0, countMs = 0;
-static int fx = 0, fw = 0;
 
 static const uint16_t *uiShadow() { return shadow; }
 
@@ -202,15 +201,13 @@ static void uiBattery() {
   lv_obj_set_style_text_color(batteryText, lv_color_hex(level <= 15 && !charging ? 0xFF5050 : 0x969EAC), 0);
 }
 
-// No RGB LED on the Core2: the hub's LED colour becomes a thin strip along the top edge.
-static void uiLed(uint8_t, uint8_t, uint8_t) {}  // the hub's LED colour: no strip on this screen
-
 static int uiBright = 80;    // percent, set by the hub
 static bool uiFrench = true;  // for the few words the board says by itself
 
 static void uiLight() {
   int level = 40 + uiBright * 215 / 100;
   bool rest = !strcmp(look->state, "sleep") || !strcmp(look->state, "muted");
+  I2cGuard g;  // not recursive: call uiLight() without the lock held
   M5.Display.setBrightness(rest ? max(40, level / 4) : level);
 }
 
@@ -427,10 +424,7 @@ static void uiFace(char *msg) {
     if (!strcmp(l.state, part[0])) next = &l;
   bool changed = next != look;
   look = next;
-  {
-    I2cGuard g;
-    uiLight();
-  }
+  uiLight();
   if (changed) {
     stateSince = millis();
     loadAnim(look->anim);
@@ -477,7 +471,7 @@ static void uiPhoto(const uint8_t *buf, uint32_t len) {
   if (len < 4) return;
   uint32_t off;
   memcpy(&off, buf, 4);
-  if (off + len - 4 > 200 * 150 * 2) return;
+  if (off > 200 * 150 * 2 || len - 4 > 200 * 150 * 2 - off) return;  // no sum: off could wrap it
   memcpy(photoMem + off, buf + 4, len - 4);
   if (off + len - 4 == 200 * 150 * 2) {
     lv_img_cache_invalidate_src(&photoDsc);

@@ -291,7 +291,7 @@ static void handle(char type, uint8_t *buf, uint32_t len, int from) {
     case 'F': uiFace((char *)buf); break;
     case 'R': uiAsk((char *)buf, len); break;
     case 'G': uiPhoto(buf, len); break;
-    case 'L': if (len == 3) uiLed(buf[0], buf[1], buf[2]); break;
+    case 'L': break;  // the hub's LED colour: no LED on this board
     case 'S': sendFrame('I', nullptr, 0); break;  // no camera
     case 'X': sendFrame('X', (const uint8_t *)uiShadow(), SCREEN_W * SCREEN_H * 2); break;
     case 'W': if (from == 1) linkProvision((char *)buf); break;
@@ -344,7 +344,6 @@ static void offlineFace() {
            uiFrench ? "en attente du hub" : "waiting for the hub",
            up ? WiFi.localIP().toString().c_str() : wifiSsid.length() ? "joining Wi-Fi" : "USB");
   uiFace(msg);
-  uiLed(0, 0, 0);
 }
 
 void loop() {

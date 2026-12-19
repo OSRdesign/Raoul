@@ -247,22 +247,6 @@ static void cryptoCheck(const uint8_t *buf, uint32_t len) {
   sendFrame('K', out, sizeof(out), 1);
 }
 
-// Unused pins, looking for a charger signal: "11" held high, "00" held low, "10" connected to nothing.
-static void probePins(char *out, size_t n) {
-  int used = 0;
-  for (int pin : {12, 43, 44}) {
-    pinMode(pin, INPUT_PULLUP);
-    delayMicroseconds(200);
-    int up = digitalRead(pin);
-    pinMode(pin, INPUT_PULLDOWN);
-    delayMicroseconds(200);
-    int down = digitalRead(pin);
-    pinMode(pin, INPUT);
-    used += snprintf(out + used, n - used, " p%d=%d%d", pin, up, down);
-  }
-  snprintf(out + used, n - used, " mv12=%u", analogReadMilliVolts(12));
-}
-
 // New firmware over the paired link (no cable): each piece is offset, total, bytes.
 static void update(const uint8_t *buf, uint32_t len, int from) {
   static uint32_t next = 0;
@@ -307,12 +291,11 @@ static void handle(char type, uint8_t *buf, uint32_t len, int from) {
     case 'W': if (from == 1) linkProvision((char *)buf); break;
     case 'K': if (from == 1) cryptoCheck(buf, len); break;
     case '?': {
-      char s[192], pins[64];
-      probePins(pins, sizeof(pins));
+      char s[192];
       bool up = WiFi.status() == WL_CONNECTED;
-      int n = snprintf(s, sizeof(s), "raoul 3 played=%u junk=%u wifi=%s rssi=%d up=%lu reset=%d char=%x%s", played, junk,
+      int n = snprintf(s, sizeof(s), "raoul 3 played=%u junk=%u wifi=%s rssi=%d up=%lu reset=%d char=%x", played, junk,
                        up ? WiFi.localIP().toString().c_str() : wifiSsid.length() ? "joining" : "off",
-                       up ? (int)WiFi.RSSI() : 0, millis() / 1000, (int)esp_reset_reason(), (unsigned)charId, pins);
+                       up ? (int)WiFi.RSSI() : 0, millis() / 1000, (int)esp_reset_reason(), (unsigned)charId);
       sendFrame('H', (const uint8_t *)s, n, from);
       break;
     }

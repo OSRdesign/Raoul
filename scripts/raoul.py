@@ -89,8 +89,11 @@ def install(args):
         if f.is_file() and (f.suffix in (".py", ".cmd") or f.name in ("requirements.txt", "alerts.example.json")):
             shutil.copy(f, HUB / f.name)
     shutil.copytree(ROOT / "hub" / "characters", HUB / "characters", dirs_exist_ok=True)
-    if "--lang" in args:
-        (HUB / "raoul.env").write_text(f"RAOUL_LANG={args[args.index('--lang') + 1]}\n")
+    if "--lang" in args:  # change that line only: the rest of the file is the user's
+        env = HUB / "raoul.env"
+        lines = env.read_text(encoding="utf-8-sig").splitlines() if env.exists() else []
+        lines = [x for x in lines if not x.startswith("RAOUL_LANG=")] + [f"RAOUL_LANG={args[args.index('--lang') + 1]}"]
+        env.write_text("".join(x + "\n" for x in lines), encoding="utf-8", newline="\n")
     print("[2/4] Python packages (a few minutes the first time)")
     if not PYTHON.exists():
         run(*python, "-m", "venv", HUB / ".venv")
@@ -138,6 +141,11 @@ def allow(args):
     print("removed" if "--remove" in args else "allowed: " + ", ".join(RULES))
 
 
+def shipped(f):
+    """What a server gets: code and service files, never the pairing, token or notes files beside them."""
+    return f.is_file() and (f.suffix in (".py", ".sh", ".service") or f.name in ("requirements.txt", "alerts.example.json"))
+
+
 def server(args):
     host, options = args[0], args[1:]
     if not PYTHON.exists():
@@ -149,7 +157,7 @@ def server(args):
     with tarfile.open(fileobj=pack, mode="w:gz") as tar:
         for folder in ("hub", "deploy"):
             for f in (ROOT / folder).iterdir():
-                if f.is_file() and f.suffix in (".py", ".txt", ".json", ".sh", ".service"):
+                if shipped(f):
                     data = f.read_bytes().replace(b"\r\n", b"\n")
                     info = tarfile.TarInfo(f"{folder}/{f.name}")
                     info.size = len(data)

@@ -109,10 +109,12 @@ def finish_press():
 out = []
 t = threading.Thread(target=lambda: out.append(hub.permission(
     {"tool_name": "Bash", "tool_input": {"command": "git push"}, "cwd": "C:/x/demo"})))
+sys.modules["hub"].ASK_SECONDS = 3  # nothing will answer this one: no need to wait the whole 20 s
 t.start()
 time.sleep(0.1)
 finish_press()
 t.join(25)
+sys.modules["hub"].ASK_SECONDS = 20
 check("presses begun before the question do not approve it", out == [None])
 time.sleep(0.6)
 check("a long command is never asked", hub.permission({"tool_name": "Bash", "cwd": "d",
@@ -153,7 +155,6 @@ time.sleep(1.5)
 hub.override = None
 for text, expect in (("what time is it", "It is "), ("read me a note", ""), ("louder", "Already at the maximum.")):
     said = len(voice.said)
-    hub.heard(b"\0\0" * 20000, need_wake=False) if False else None
     voice.text = text
     hub.heard(b"\0\0" * 20000, need_wake=False)
     check(f"'{text}' is answered by Raoul himself", len(voice.said) > said and voice.said[-1].startswith(expect))
@@ -216,7 +217,6 @@ check("...and a real answer still does", ask_choice(chat_then_pick) == "Today")
 time.sleep(2)
 said = len(voice.said)
 hub.say("Remember this.", "en", follow=False)
-hub.heard(b"\0\0" * 20000, need_wake=False) if False else None
 voice.text = "repeat that"
 hub.heard(b"\0\0" * 20000, need_wake=False)
 check("'repeat that' says it again", voice.said[-2:] == ["Remember this.", "Remember this."])
@@ -503,5 +503,229 @@ del board.caught_up
 hub.wear("raoul")
 check("heard again", not hub.heard_again("run the tests") and hub.heard_again("Run the tests."))
 
+# ---- the button is read while he speaks or takes a photo, asked for by voice
+H.CORE2 = False
+voice.lang, hub.override, hub.mute_until, hub.follow_until = "en", None, 0, 0
+os.environ.pop("RAOUL_MIRROR", None)
+time.sleep(2)
+board.sent.clear()
+voice.text = "take a picture"
+press(0.8, amp=900)
+time.sleep(0.5)
+press(0.08)
+time.sleep(2)
+check("a photo asked for by voice can be refused with the button", hub.refused and not any(k == "S" for k, _ in board.sent))
+time.sleep(1)
+short_synth = voice.synth
+voice.synth = lambda text, lang=None: b"\0\0" * 16000 * 6
+board.sent.clear()
+voice.text = "what time is it"
+press(0.8, amp=900)
+time.sleep(1)
+speaking = hub.talking.is_set()
+clicks(1)
+check("a press stops an answer he gives himself", speaking and not hub.talking.is_set() and any(k == "Q" for k, _ in board.sent))
+voice.synth = short_synth
+
+# ---- what follows a reply is not taken without the name while it is still being written down
+time.sleep(1)
+got, gate = [], threading.Event()
+hub.heard = lambda pcm, need_wake, draft=None: (got.append(need_wake), gate.wait(10))
+hub.mute_until, hub.follow_until = 0, time.time() + 8
+feed(900, 40), feed(60, 60)
+feed(900, 40), feed(60, 60)
+gate.set()
+time.sleep(0.3)
+check("only the reply itself goes without the name", got == [False, True])
+del hub.heard
+
+# ---- a lost "button up"
+time.sleep(1)
+H.HOLD_MAX = 1
+heard = []
+hub.heard = lambda pcm, need_wake, draft=None: heard.append((len(pcm), need_wake))
+board.button.put(1)
+feed(900, 40)
+feed(60, 40)  # the second runs out here
+check("a button held too long is dropped, not sent", not heard)
+hub.mute_until = 0
+feed(900, 40), feed(60, 60)
+check("and he listens for his name again", len(heard) == 1 and heard[0][1] and heard[0][0] < 2 * 16000 * 3)
+H.HOLD_MAX = 60
+heard.clear()
+board.button.put(1)
+feed(900, 30)
+board.connected.clear()
+time.sleep(0.3)
+board.connected.set()
+hub.mute_until = 0
+feed(900, 40), feed(60, 60)
+check("a lost link forgets the held button", len(heard) == 1 and heard[0][1])
+del hub.heard
+
+# ---- told to be quiet: the rest of the answer stays unsaid; sound made ahead; firmware over a cable
+import json, urllib.request
+from http.server import ThreadingHTTPServer
+
+server = ThreadingHTTPServer(("127.0.0.1", 0), H.make_handler(hub, "t"))
+threading.Thread(target=server.serve_forever, daemon=True).start()
+
+
+def call(url, **body):
+    req = urllib.request.Request(f"http://127.0.0.1:{server.server_port}{url}",
+                                 json.dumps({"session": "t", "name": "home", **body}).encode(), {"X-Raoul-Token": "t"})
+    return json.load(urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=20))
+
+
+time.sleep(1)
+voice.said.clear()
+board.sent.clear()
+first = call("/say", text="One.")
+check("/say counts the stops", first == {"ok": True, "stops": hub.stops, "stopped": False})
+hub.gesture(1, False)
+check("a sentence from before the stop is not said",
+      call("/say", text="Two.", since=first["stops"])["stopped"] and voice.said == ["One."])
+
+
+def stopped_meanwhile(text, lang=None):
+    hub.local_command("stop")
+    return b"\0\0" * 1600
+
+
+voice.synth, board.sent[:] = stopped_meanwhile, []
+check("a stop while the sound is being made holds", call("/say", text="Three.")["stopped"]
+      and not any(k == "P" for k, _ in board.sent))
+voice.synth = short_synth
+voice.said.clear()
+board.sent.clear()
+with hub.io_lock:  # waiting behind a long answer, which a click then stops
+    waiting = threading.Thread(target=hub.say, args=("Time is up.", "en"), kwargs={"follow": False})
+    waiting.start()
+    time.sleep(0.3)
+    hub.gesture(1, False)
+waiting.join(10)
+check("a stop never silences what is not part of an answer (timer, message)", any(k == "P" for k, _ in board.sent))
+
+
+def cut_short(text, lang=None):
+    hub.gesture(1, False)  # a click while he reads the question out
+    return b"\0\0" * 1600
+
+
+before = hub.stops
+voice.synth = cut_short
+threading.Timer(0.5, lambda: hub.gesture(2, False)).start()
+check("cutting the reading of a question short does not drop the answer",
+      hub.choose("Tea?", ["yes", "no"], "en") == "yes" and hub.stops == before)
+voice.synth = short_synth
+
+firmware = H.SETTINGS.parent / "firmware.bin"
+firmware.write_bytes(bytes(10000))
+waits = []
+board.link, board.caught_up, board.sent[:] = Cable(), lambda: waits.append(1), []
+call("/update", path=str(firmware))
+check("over a cable, firmware blocks wait for the board",
+      len([1 for k, _ in board.sent if k == "U"]) == 3 and len(waits) == 2)
+board.link = link
+del board.caught_up
+server.shutdown()
+
+# ---- alerts
+import extras
+
+alerts = extras.Alerts(lambda: 1 / 0, H.SETTINGS.parent / "alerts.json")
+check("no rules: the house is not read", alerts.check() == [])
+
+# ---- the brain
+import brain
+
+brain.HERE = H.SETTINGS.parent
+brain.MEMORY, brain.PERSONA, brain.CORE2 = brain.HERE / "memory.md", brain.HERE / "persona.md", False
+brain.MEMORY.write_text("- likes tea\n", encoding="utf-8")
+popen, ran = brain.subprocess.Popen, []
+brain.subprocess.Popen = lambda argv, **k: ran.append(argv)
+brain.start()
+brain.subprocess.Popen = popen
+system = pathlib.Path(ran[0][ran[0].index("--system-prompt-file") + 1])
+check("what he remembers is in a file, not on the command line",
+      "likes tea" in system.read_text(encoding="utf-8") and not any("likes tea" in a for a in ran[0]))
+check("and only its owner reads it", os.name == "nt" or system.stat().st_mode & 0o077 == 0)
+
+posted, replies = [], [{"stops": 5, "stopped": False}, {"stops": 6, "stopped": True}]
+
+
+def brain_hub(path, timeout=120, **body):
+    posted.append((path, body))
+    if path == "/say":
+        time.sleep(0.3)
+        return replies.pop(0)
+    return {}
+
+
+class Claude:
+    def __init__(self):
+        line = lambda **e: json.dumps({"type": "stream_event", "event": e}) + "\n"
+        self.stdout = [line(type="content_block_delta", delta={"type": "text_delta", "text": "A. B. C. D."}),
+                       line(type="content_block_stop"), json.dumps({"type": "result"}) + "\n"]
+        self.stdin = self
+        self.dead = False
+
+    def write(self, text):
+        pass
+
+    def flush(self):
+        pass
+
+    def poll(self):
+        return 1 if self.dead else None
+
+    def kill(self):
+        self.dead = True
+
+    def wait(self):
+        pass
+
+
+brain.hub = brain_hub
+brain.answer(Claude(), "hello")
+said = [b for p, b in posted if p == "/say"]
+check("the brain stops when told, and says which count it started from",
+      [b["text"] for b in said] == ["A.", "B."] and said[1]["since"] == 5)
+
+started = []
+brain.start = lambda: started.append(Claude()) or started[-1]
+brain.listen = lambda inbox: None
+brain.TICK, brain.FORGET_AFTER = 0.05, 0.5
+boxes = []
+
+
+class Inbox(queue.Queue):
+    def __init__(self):
+        super().__init__()
+        boxes.append(self)
+
+
+brain.queue = type("q", (), {"Queue": Inbox, "Empty": queue.Empty})
+threading.Thread(target=brain.main, daemon=True).start()
+time.sleep(1)
+check("a Claude is started before any question, and kept", len(started) == 1 and not started[0].dead)
+brain.MEMORY.write_text("- likes coffee\n", encoding="utf-8")
+time.sleep(0.3)
+check("what he knows changed: the waiting one is replaced", len(started) == 2 and started[0].dead)
+brain.queue = queue
+replies[:] = [{"stops": 0}] * 4
+boxes[0].put(("hello", ""))
+time.sleep(2.5)
+check("after a silence, a fresh one is started ahead", len(started) == 3 and started[1].dead and not started[2].dead)
+started[2].dead = True
+time.sleep(0.3)
+check("one that dies unused is not started over and over", len(started) == 3)
+replies[:] = [{"stops": 0}] * 4
+posted.clear()
+boxes[0].put(("again", ""))
+time.sleep(2.5)
+check("and the next question starts one", len(started) >= 4 and any(p == "/say" for p, _ in posted))
+
 print("FAILED:" if failures else "all passed", failures or "")
 hub.quit.set()
+sys.exit(1 if failures else 0)

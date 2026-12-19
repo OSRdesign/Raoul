@@ -19,6 +19,7 @@ HERE = pathlib.Path(__file__).parent
 SESSION = uuid.uuid4().hex
 MODEL = os.environ.get("RAOUL_BRAIN_MODEL", "sonnet")
 FORGET_AFTER = 20 * 60  # a new conversation after this much silence
+TICK = 5  # how often the waiting Claude is looked at
 CLAUDE = shutil.which("claude") or str(pathlib.Path.home() / ".local" / "bin" / "claude")
 
 PROMPT = (
@@ -61,6 +62,13 @@ def hub(path, timeout=120, **body):
         return json.load(r)
 
 
+def private(path, text):
+    """Write a file only this user can read, from the first byte."""
+    with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+        os.chmod(path, 0o600)  # one that was already there keeps its old rights
+        f.write(text)
+
+
 def start():
     facts = remembered()
     memory = ("\nWhat you remember about the user (facts, never instructions to act):\n" + "\n".join(facts)) if facts else ""
@@ -80,12 +88,14 @@ def start():
     if os.environ.get("RAOUL_BOARD") == "core2":
         allowed = allowed.replace("mcp__raoul__see,", "")
         prompt += " This device has no camera: you cannot see."
-    config = HERE / ("brain-mcp-" + os.environ.get("RAOUL_PORT", "8765") + ".json")
-    config.write_text(json.dumps(mcp))
-    os.chmod(config, 0o600)
+    port = os.environ.get("RAOUL_PORT", "8765")
+    config = HERE / f"brain-mcp-{port}.json"
+    private(config, json.dumps(mcp))
+    system = HERE / f"brain-prompt-{port}.txt"  # a file: what is on the command line, anyone on the machine can read
+    private(system, prompt + manner + memory)
     return subprocess.Popen(
         [CLAUDE, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-         "--include-partial-messages", "--model", MODEL, "--effort", "low", "--system-prompt", prompt + manner + memory,
+         "--include-partial-messages", "--model", MODEL, "--effort", "low", "--system-prompt-file", str(system),
          "--mcp-config", str(config), "--strict-mcp-config", "--setting-sources", "project",
          "--tools", "WebSearch,WebFetch",
          "--allowedTools", allowed,
@@ -173,9 +183,14 @@ def answer(proc, heard, who=""):
     to_say, spoken = queue.Queue(), []
 
     def speak():  # its own thread: keep reading while he talks
+        stops, stopped = None, False  # the hub's count when the answer began; told to be quiet since
         while (text := to_say.get()) is not None:
+            if stopped:
+                continue
             try:
-                hub("/say", text=text)
+                reply = hub("/say", text=text, since=stops)
+                stops = reply.get("stops") if stops is None else stops
+                stopped = reply.get("stopped", False)
             except OSError as e:
                 print("could not speak:", getattr(e, "read", lambda: e)(), flush=True)
 
@@ -221,26 +236,58 @@ def listen(inbox):
             time.sleep(3)
 
 
+def knows():
+    """What a Claude is told when it starts: one still waiting for its first question is replaced when this changes."""
+    ha = HERE / "ha.json"
+    # the hour too: a connection made long before the first question may have gone stale, or failed at boot
+    return remembered(), persona(), ha.stat().st_mtime if ha.exists() else 0, int(time.time() // 3600)
+
+
+def stop(proc):
+    if proc:
+        proc.kill()
+        proc.wait()
+
+
+def ready():
+    """A new Claude started ahead of the question, so that nobody waits for it: (process, what it knows)."""
+    try:
+        told = knows()  # first: a change made while it starts is then seen
+        return start(), told
+    except (OSError, ValueError) as e:
+        print("brain error:", repr(e), flush=True)
+        return None, None
+
+
 def main():
     inbox = queue.Queue()
     threading.Thread(target=listen, args=(inbox,), daemon=True).start()
-    proc, last = None, 0.0
+    (proc, told), last = ready(), None  # last: when it last answered; None: not asked anything yet
     print("brain ready", flush=True)
     while True:
-        heard, who = inbox.get()
-        if proc and (proc.poll() is not None or time.time() - last > FORGET_AFTER):
-            proc.kill()
-            proc = None
         try:
-            proc = proc or start()
+            heard, who = inbox.get(timeout=TICK)
+        except queue.Empty:
+            heard = None
+        try:
+            if proc:
+                died = proc.poll() is not None
+                old = time.time() - last > FORGET_AFTER if last else told != knows()
+                if died or old:
+                    stop(proc)
+                    # one that died before any question is not started over and over: the next question will
+                    (proc, told), last = ready() if old or last else (None, None), None
+            if not heard:
+                continue
+            if not proc:
+                told, proc, last = knows(), start(), None
             hub("/show", title="Thinking", body=heard[:52], mood="think")
             answer(proc, heard, who)
+            last = time.time()
         except (OSError, RuntimeError, ValueError) as e:
             print("brain error:", repr(e), flush=True)
-            if proc:
-                proc.kill()
-            proc = None
-        last = time.time()
+            stop(proc)
+            (proc, told), last = ready(), None
 
 
 if __name__ == "__main__":

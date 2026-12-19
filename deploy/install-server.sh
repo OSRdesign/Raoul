@@ -38,20 +38,25 @@ echo "[2/4] voices"
 for v in en_US-ryan-medium fr_FR-upmc-medium en_US-hfc_male-medium en_GB-cori-medium fr_FR-siwis-medium en_GB-alan-medium en_US-joe-medium fr_FR-tom-medium en_US-lessac-medium; do
   [ -f "voices/$v.onnx" ] || .venv/bin/python -m piper.download_voices --download-dir voices "$v"
 done
+# settings, yours to edit then restart the services: raoul.env, and raoul2.env for the Core2. An update changes only
+# the lines for the options given now.
+put() {  # FILE NAME VALUE
+  local rest
+  rest=$(grep -v "^$2=" "$1" 2>/dev/null) || true
+  { [ -z "$rest" ] || printf '%s\n' "$rest"; echo "$2=$3"; } > "$1"
+}
+grep -q "^RAOUL_LINK=" raoul.env 2>/dev/null || put raoul.env RAOUL_LINK wifi
+[ -z "$lang" ] || put raoul.env RAOUL_LANG "$lang"
+[ -z "$parakeet" ] || put raoul.env RAOUL_STT parakeet
+[ -z "$core2" ] || put raoul.env RAOUL_MIRROR http://127.0.0.1:8767
+[ -z "$core2" ] || [ -z "$lang" ] || put raoul2.env RAOUL_LANG "$lang"
 echo "[3/4] speech model (the services then run offline)"
-if [ -n "$parakeet" ]; then
+if grep -qE '^RAOUL_STT="?parakeet"?[[:space:]]*$' raoul.env; then
   .venv/bin/python -c "import onnx_asr; onnx_asr.load_model('nemo-parakeet-tdt-0.6b-v3')"
 else
   .venv/bin/python -c "from faster_whisper import WhisperModel; WhisperModel('base', device='cpu', compute_type='int8')"
 fi
 [ -f token ] || { (umask 077; .venv/bin/python -c "import secrets; print(secrets.token_hex(24), end='')" > token); }
-# the first board's own settings; yours to edit, then restart the services
-{
-  echo "RAOUL_LINK=wifi"
-  [ -z "$lang" ] || echo "RAOUL_LANG=$lang"
-  [ -z "$parakeet" ] || echo "RAOUL_STT=parakeet"
-  [ -z "$core2" ] || echo "RAOUL_MIRROR=http://127.0.0.1:8767"
-} > raoul.env
 
 [ -n "$services" ] || { echo "[4/4] services skipped"; exit 0; }
 echo "[4/4] services"

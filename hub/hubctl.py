@@ -65,13 +65,23 @@ def start_remote():
     print(f"no answer from {REMOTE}; check: ssh {REMOTE} journalctl --user -u raoul-hub")
 
 
+def is_ssh(pid):
+    """A number left in tunnel.pid may belong to another program by now (after a restart of the PC)."""
+    tasklist = os.environ.get("SystemRoot", r"C:\Windows") + r"\System32\tasklist.exe"
+    out = subprocess.run([tasklist, "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"], capture_output=True, text=True,
+                         errors="replace", creationflags=0x08000000, timeout=30).stdout
+    return out.lower().startswith('"ssh.exe"')
+
+
 def quit_remote():
     stopped = systemctl("stop")
     pid = HERE / "tunnel.pid"
     if pid.exists():
         try:
-            os.kill(int(pid.read_text()), signal.SIGTERM)
-        except (OSError, ValueError):
+            number = int(pid.read_text())
+            if is_ssh(number):
+                os.kill(number, signal.SIGTERM)
+        except (OSError, ValueError, subprocess.SubprocessError):
             pass  # already gone
         pid.unlink()
     print("stopped" if stopped else f"could not reach {REMOTE}: Raoul may still be listening there")
@@ -91,13 +101,16 @@ def start():
         return print("already running")
     log = open(HERE / "hub.log", "w")
     exe = HERE / ".venv" / "Scripts" / "python.exe"
-    subprocess.Popen([str(exe), "-u", str(HERE / "hub.py")], cwd=HERE, stdin=subprocess.DEVNULL, stdout=log,
+    hub = subprocess.Popen([str(exe), "-u", str(HERE / "hub.py")], cwd=HERE, stdin=subprocess.DEVNULL, stdout=log,
                      stderr=subprocess.STDOUT, creationflags=0x08000000 | 0x00000200,  # its own hidden console: no window
                      env={**os.environ, **settings(), "FOR_DISABLE_CONSOLE_CTRL_HANDLER": "1"})
-    for _ in range(60):
-        time.sleep(1)
+    for _ in range(300):  # a minute at most
+        time.sleep(0.2)
+        gone = hub.poll() is not None  # asked before reading, so its last words are not missed
         if "hub ready" in (HERE / "hub.log").read_text(errors="replace"):
             return print("started")
+        if gone:
+            break
     print("did not start; see hub.log")
 
 

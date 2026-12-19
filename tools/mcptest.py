@@ -1,7 +1,7 @@
 """Drive mcp_server.py the way Claude Code would, against a running hub."""
 import base64, json, pathlib, subprocess, sys, time
 
-p = subprocess.Popen([sys.executable, "mcp_server.py"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+p = subprocess.Popen([sys.executable, str(pathlib.Path(__file__).resolve().parent.parent / "hub" / "mcp_server.py")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 
 
 def rpc(method, params=None, rid=None):

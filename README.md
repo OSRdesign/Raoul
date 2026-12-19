@@ -102,7 +102,7 @@ screen stays calm for all of them. Drawings: `firmware/assets/characters.py`; vo
 | "dis a la cuisine que c'est pret" / "annonce..." | intercom: the other board says it aloud |
 
 He listens in **French** by default; "speak English" and "parle francais" switch. To start in English, set
-`RAOUL_LANG=en` (on a server: in `~/raoul-hub/raoul.env`).
+`RAOUL_LANG=en` (on a server: in `~/raoul-hub/raoul.env`, and `raoul2.env` for the Core2; updates keep both files).
 
 | Press | Effect |
 |---|---|
@@ -135,7 +135,8 @@ Nothing is offered unless it can be read in full; edits and writes stay on the k
 
 ## For development
 `.claude-plugin/`, `skills/`, `hooks/`, `scripts/raoul.py` are the plugin; `hub/` speech, screen, button, link and tools;
-`firmware*/` faces and audio (PlatformIO); `web/firmware/` the release images; `probe/` the hardware probe.
+`firmware*/` faces and audio (PlatformIO), `common/` what the two boards share; `web/firmware/` the release images;
+`probe/` the hardware probe; `tools/` development scripts (bench, board and end-to-end checks, `flash.sh`).
 Release images: `pio run` in each firmware folder, then copy `firmware.factory.bin` to `web/firmware/lafvin.bin` or
 `core2.bin`; raise the version in `.claude-plugin/plugin.json`.
 Tests: `hub/test_logic.py` (no board needed), `hub/test_wifi.py`.

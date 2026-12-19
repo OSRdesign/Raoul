@@ -1,6 +1,9 @@
 """Play a 3 s tone through the normal path and report gaps and lost bytes."""
-import time
+import pathlib, sys, time
+
 import numpy as np
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "hub"))
 from hub import RATE, Board
 
 board = Board()

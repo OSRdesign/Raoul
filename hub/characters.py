@@ -9,6 +9,7 @@ the way a sentence ending in "!" is said, `habits` the (moment, share of the ans
 """
 import pathlib
 import difflib
+import functools
 import re
 import struct
 import unicodedata
@@ -140,6 +141,7 @@ def package(key):
     return struct.pack("<4sIIHH", b"RCH1", len(data), zlib.crc32(data), who["pace"], who.get("flags", 0)) + data
 
 
+@functools.lru_cache
 def board_id(key):
     """What the board reports as char= when it wears this one."""
     blob = package(key)

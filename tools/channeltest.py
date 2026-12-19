@@ -6,10 +6,11 @@ import pathlib, re, sys, threading, time
 
 import winpty
 
+HUB = pathlib.Path(__file__).resolve().parent.parent / "hub"
+sys.path.insert(0, str(HUB))
 import hubctl as h
 
 screen = []
-HERE = pathlib.Path(__file__).parent
 
 
 def clean():
@@ -17,8 +18,8 @@ def clean():
 
 
 p = winpty.PtyProcess.spawn(
-    rf"C:\Windows\System32\cmd.exe /c {HERE}\raoul-claude.cmd --model haiku",
-    cwd=str(HERE), dimensions=(40, 140))
+    rf"C:\Windows\System32\cmd.exe /c {HUB}\raoul-claude.cmd --model haiku",
+    cwd=str(HUB), dimensions=(40, 140))
 
 
 def read():
@@ -47,7 +48,7 @@ try:
     sent = time.time()
     while time.time() - sent < 60:
         time.sleep(2)
-        log = open("hub.log", errors="replace").read()
+        log = open(HUB / "hub.log", errors="replace").read()
         if "said:" in log:
             ok = True
             time.sleep(4)
@@ -55,6 +56,6 @@ try:
 finally:
     p.terminate(force=True)
 print("RESULT:", "Claude answered aloud" if ok else "no spoken answer")
-print("\n".join(l for l in open("hub.log", errors="replace").read().splitlines() if l.startswith(("said:", "heard"))))
+print("\n".join(l for l in open(HUB / "hub.log", errors="replace").read().splitlines() if l.startswith(("said:", "heard"))))
 if not ok:
     open("channel_screen.txt", "w", encoding="utf-8").write(re.sub(r"\s{2,}", "  ", clean()))

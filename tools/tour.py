@@ -1,8 +1,9 @@
 """Walk the running hub through its screens and save one contact sheet (tour.png)."""
-import io, sys, threading, time
+import io, pathlib, sys, threading, time
 
 from PIL import Image
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "hub"))
 import hubctl as h
 
 shots = []

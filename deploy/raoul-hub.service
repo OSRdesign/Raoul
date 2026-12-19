@@ -3,6 +3,7 @@ Description=Raoul hub (speech, screen, board link)
 After=network-online.target
 
 [Service]
+# Replaced on update: your settings go in ~/raoul-hub/raoul.env
 WorkingDirectory=%h/raoul-hub
 ExecStart=%h/raoul-hub/.venv/bin/python -u hub.py
 Environment=HF_HUB_DISABLE_TELEMETRY=1 HF_HUB_OFFLINE=1

@@ -33,4 +33,3 @@
 
 #define RGB_LED 48
 #define BOOT_BTN 0
-#define SPARE_ADC 12  // unused by factory firmware; battery sense candidate

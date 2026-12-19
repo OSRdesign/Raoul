@@ -79,6 +79,12 @@ def setup(was_running):
         board.send("W", f"{ssid}\t{password}\t{token}".encode())
         if forget:
             wifilink.FILE.unlink(missing_ok=True)
+            if hubctl.REMOTE:  # the hub runs there and has its own copy of the pairing
+                gone = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", hubctl.REMOTE,
+                                       f"rm -f raoul-hub/{wifilink.FILE.name}"], timeout=60).returncode == 0
+                if not gone:
+                    return print(f"Wi-Fi removed from the board and this PC, but NOT from {hubctl.REMOTE}: could not "
+                                 f"reach it. Delete raoul-hub/{wifilink.FILE.name} there.")
             return print("Wi-Fi removed.")
         print("Connecting", end="", flush=True)
         ip, deadline = None, time.time() + 30

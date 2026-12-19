@@ -30,12 +30,12 @@ SETTINGS = HERE / ("settings-core2.json" if os.environ.get("RAOUL_BOARD") == "co
 NOTES_FILE = pathlib.Path(os.environ.get("RAOUL_NOTES", str(HERE / "notes.json")))  # optional: [{"text": ..}] read aloud on request
 ROTATE = int(os.environ.get("RAOUL_ROTATE", "270"))  # degrees anticlockwise for pictures
 LATE_SECONDS, REACT_EVERY = 25, 90  # a request left waiting; no two remarks of a kind closer than this
-WAKE = re.compile(r"^\W*(?:(?:hey|ok|okay|salut|dis)\W+)?(?:raoul|raul|rahul|raoule|raould|raoult)\b\W*", re.I)
 TEST = os.environ.get("RAOUL_TEST") == "1"  # enables /inject and logs what is spoken
 LEDS = {"off": (0, 0, 0), "live": (40, 0, 0), "think": (30, 18, 0), "talk": (0, 8, 40), "ready": (0, 4, 1),
         "ask": (40, 24, 0)}
 FOLLOW_UP = 8          # seconds after an answer when you can reply without saying "Raoul"
 ASK_SECONDS = 20       # then a permission request goes back to the keyboard
+HOLD_MAX = 60          # a button held longer than this is a lost "button up": drop what was recorded
 ASK_CHARS = 52         # two lines on the screen: longer requests cannot be approved with the button
 APPROVE_FLAG = HERE / "approve.on"  # approvals are opt-in: hubctl.py approve on. Both Raouls on a server read it.
 TOUCH_COLS, TOUCH_ROWS = 38, 6     # the fixed-width box on the Core2
@@ -202,12 +202,9 @@ class Board:
                     self.hello.get()
                 status = data.decode("latin1")
                 up = lambda s: int(m.group(1)) if (m := re.search(r" up=(\d+)", s)) else None
-                if up(status) is not None and (up(self.status) is None or up(status) < up(self.status)):
+                fresh = up(status) is not None and (up(self.status) is None or up(status) < up(self.status))
+                if fresh:
                     print("board status", time.strftime("%H:%M:%S"), status, flush=True)  # reset=9: power dip
-                if up(status) is not None and (up(self.status) is None or up(status) < up(self.status)):
-                    fresh = True
-                else:
-                    fresh = False
                 self.status = status
                 if fresh and self.greet:
                     self.greet()
@@ -288,16 +285,21 @@ def peer_url():
     return os.environ.get("RAOUL_MIRROR") or (stt if stt.startswith("http") else None)
 
 
+def post(url, obj, timeout):
+    """One request to another hub, never through a proxy."""
+    req = urllib.request.Request(url, json.dumps(obj).encode(),
+                                 {"X-Raoul-Token": TOKEN_FILE.read_text(), "Content-Type": "application/json"})
+    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=timeout) as r:
+        return json.load(r)
+
+
 def peer_post(path, obj, timeout=5):
     """Ask the other Raoul something; None when it is off or not there."""
     url = peer_url()
     if not url:
         return None
-    req = urllib.request.Request(url + path, json.dumps(obj).encode(),
-                                 {"X-Raoul-Token": TOKEN_FILE.read_text(), "Content-Type": "application/json"})
     try:
-        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=timeout) as r:
-            return json.load(r)
+        return post(url + path, obj, timeout)
     except (OSError, ValueError):
         return None
 
@@ -373,7 +375,6 @@ def level_command(text):
 
 class Voice:
     def __init__(self):
-        from faster_whisper import WhisperModel
         from piper import PiperVoice, SynthesisConfig
 
         # Parakeet (RAOUL_STT=parakeet) is more accurate and faster than Whisper, and needs about 3 GB of memory.
@@ -387,6 +388,8 @@ class Voice:
             import onnx_asr
             self.parakeet = onnx_asr.load_model("nemo-parakeet-tdt-0.6b-v3")
         else:
+            from faster_whisper import WhisperModel
+
             self.stt = WhisperModel(os.environ.get("RAOUL_MODEL", "base"), device="cpu", compute_type="int8",
                                     cpu_threads=8)
         self.load_voice = lambda name: PiperVoice.load(HERE / "voices" / f"{name}.onnx")
@@ -397,12 +400,8 @@ class Voice:
 
     def transcribe(self, pcm):
         if self.remote:
-            req = urllib.request.Request(
-                self.remote + "/transcribe", json.dumps({"pcm": base64.b64encode(pcm).decode()}).encode(),
-                {"X-Raoul-Token": TOKEN_FILE.read_text(), "Content-Type": "application/json"})
             try:
-                with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=30) as r:
-                    return json.load(r)["text"]
+                return post(self.remote + "/transcribe", {"pcm": base64.b64encode(pcm).decode()}, 30)["text"]
             except OSError as e:
                 print("the first Raoul's speech model did not answer:", e, flush=True)
                 return ""
@@ -465,6 +464,75 @@ class Voice:
         return (np.clip(out, -1, 1) * 32767).astype(np.int16).tobytes()
 
 
+class Button:
+    """The presses of the button, told apart into clicks and holds."""
+
+    down_at, held = None, False  # held: down long enough to be recording
+    clicks, click_at, first = 0, 0.0, 0.0
+
+    def press(self, now):
+        self.down_at, self.held = now, False
+
+    def release(self, now, asking):
+        """True when this ends a hold; a short press is counted."""
+        if not self.down_at:
+            return False
+        duration, self.down_at = now - self.down_at, None
+        if self.held:
+            self.held = False
+            return True
+        if duration < 0.35 or (asking and duration < 1.2):
+            self.first = now - duration if not self.clicks else self.first
+            self.clicks, self.click_at = self.clicks + 1, now
+        return False
+
+    def long(self, now, asking):
+        """Just become a hold."""
+        return bool(self.down_at) and not self.held and now - self.down_at >= (1.2 if asking else 0.35)
+
+    def stuck(self, now):
+        return self.held and now - self.down_at >= HOLD_MAX
+
+    def forget(self):
+        self.down_at, self.held, self.clicks = None, False, 0
+
+    def clicked(self, now):
+        """(how many, when the first began) once no other click can follow, else None."""
+        if self.clicks and not self.down_at and now - self.click_at > 0.4:
+            n, self.clicks = self.clicks, 0
+            return n, self.first
+
+
+class Claps:
+    """Two sharp claps. A clap is very loud and gone within 100 ms; speech and our own jingles are not."""
+
+    def __init__(self):
+        self.times, self.onset = deque(maxlen=2), 0
+
+    def clear(self):
+        self.times.clear()
+        self.onset = 0
+
+    def twice(self, level, floor, silent, now, mute_until):
+        """One block of sound; `silent`: nothing was being said before it."""
+        if level > 3500 and level > floor * 12 and not self.onset and silent:
+            self.onset = now
+        clapped = bool(self.onset) and level < 1200 and now - self.onset < 0.1
+        if self.onset and (clapped or now - self.onset >= 0.1):
+            print(f"bang {'short: clap' if clapped else 'too long: ignored'}, after {level:.0f} "
+                  f"{time.strftime('%H:%M:%S')}", flush=True)
+            self.onset = 0
+        if not clapped:
+            return False
+        if self.times and now - self.times[-1] > 1.0:
+            self.times.clear()
+        self.times.append(now)
+        if len(self.times) == 2 and self.times[1] - self.times[0] > 0.15 and now > mute_until + 2:
+            self.times.clear()
+            return True
+        return False
+
+
 class Hub:
     def __init__(self, board=None, voice=None):
         self.board, self.voice = board or Board(), voice or Voice()
@@ -476,6 +544,7 @@ class Hub:
         self.io_lock = threading.Lock()  # one speaker / camera user at a time
         self.talking = threading.Event()
         self.stop_talking = threading.Event()
+        self.stops = 0  # times the user told him to be quiet: the rest of an answer is not said
         self.override = None  # (face, title, body, until)
         self.follow_until = 0.0
         self.mute_until = 0.0
@@ -516,7 +585,7 @@ class Hub:
         if top is None:
             s = self.sessions.get(self.active)
             top = s["name"] if s else time.strftime("%H:%M")
-        lang = getattr(self.voice, "lang", "en") if hasattr(self, "voice") else "en"
+        lang = getattr(self.voice, "lang", "en")
         title, body, top = (on_screen(x, lang) for x in (title, body, top))
         # whoever is worn goes by their own name: in titles, and in his own prompts (never in what is being said)
         name = characters.name_of(self.character, lang)
@@ -854,6 +923,11 @@ class Hub:
             else:
                 time.sleep(0.02)
 
+    def hush(self):
+        self.stops += 1  # first: say() looks at it after clearing the event
+        self.stop_talking.set()
+        self.follow_until = 0
+
     def chime(self, name):
         if self.muted and name != "mute":
             return
@@ -870,9 +944,10 @@ class Hub:
 
         threading.Thread(target=play, daemon=True).start()
 
-    def say(self, text, lang=None, follow=True):
+    def say(self, text, lang=None, follow=True, since=None):
+        """since (/say only): the value of self.stops this text belongs to; stopped since then, it stays unsaid."""
         text = speakable(text)
-        if not text:
+        if not text or since not in (None, self.stops):
             return
         pcm = self.voice.synth(text, lang)
         seconds = len(pcm) / (2 * RATE)
@@ -885,6 +960,8 @@ class Hub:
         self.last_said = (text, lang)
         with self.io_lock:
             self.stop_talking.clear()
+            if since not in (None, self.stops):  # stopped while the words were being made into sound
+                return
             self.talking.set()
             self.follow_until = 0
             self.poke()
@@ -963,7 +1040,9 @@ class Hub:
         if not self.ask_lock.acquire(timeout=1):
             raise RuntimeError("Raoul is already asking something")
         try:
+            stops = self.stops
             self.say(f"{question} {'. '.join(options)}.", lang, follow=False)
+            self.stops = stops  # cutting the reading short is not "be quiet": the rest of the answer still comes
             choice = {"options": options, "at": 0, "event": threading.Event(), "answer": None}
             with self.state_lock:
                 self.choice = choice
@@ -1114,8 +1193,8 @@ class Hub:
         elif re.fullmatch(r"(what time is it|what's the time|quelle heure est.?il|il est quelle heure)", t):
             self.say(f"Il est {time.strftime('%H heures %M')}." if fr else f"It is {time.strftime('%H:%M')}.")
         elif re.fullmatch(r"(stop|quiet|shut up|tais[- ]toi|silence|chut)", t):
-            self.stop_talking.set()
-            self.follow_until, self.override = 0, None
+            self.hush()
+            self.override = None
             self.render()
         elif re.fullmatch(r"(mute|stop listening|arrete d'ecouter|coupe le micro)", t):
             self.set_muted(True)
@@ -1269,17 +1348,27 @@ class Hub:
         elif clicks == 2:
             self.set_muted(not self.muted)
         elif clicks == 1:
-            self.stop_talking.set()
-            self.follow_until, self.override = 0, None
+            self.hush()
+            self.override = None
             self.render()
 
     def listen_forever(self):
         """Cut the mic stream into utterances: by button, or by loudness plus the wake word."""
         pre, clip = deque(maxlen=20), bytearray()
         floor, loud, quiet, recording = 200.0, 0, 0, False
-        down_at, clicks, click_at, held, first = None, 0, 0.0, False, 0.0
-        claps, onset = deque(maxlen=2), 0
+        button, claps = Button(), Claps()
         early, worker = None, ThreadPoolExecutor(1)  # writes the words down while we wait out the pause
+        said = queue.Queue()  # what to act on, one at a time and aside: the button is read while he speaks
+
+        def act():
+            while True:
+                utterance = said.get()
+                try:
+                    self.heard(*utterance)
+                except Exception as e:
+                    print("listen error:", repr(e), flush=True)
+
+        threading.Thread(target=act, daemon=True).start()
         while not self.quit.is_set():
             try:
                 now = time.time()
@@ -1291,68 +1380,61 @@ class Hub:
                         self.stop_talking.set()
                         continue
                     if pressed:
-                        down_at, held = now, False
+                        button.press(now)
                         if not self.ask:
                             recording, clip = False, bytearray()
-                    elif down_at:
-                        duration, down_at = now - down_at, None
-                        if held:
-                            held = False
-                            self.heard(bytes(clip), need_wake=False)
-                        elif duration < 0.35 or (self.ask and duration < 1.2):
-                            first = now - duration if not clicks else first
-                            clicks, click_at = clicks + 1, now
-                if down_at and not held and now - down_at >= (1.2 if self.ask else 0.35):
+                    elif button.release(now, self.ask):
+                        said.put((bytes(clip), False))
+                lost = not self.board.connected.is_set()
+                if lost or button.stuck(now):  # the "button up" may never come
+                    held = button.held
+                    button.forget()
+                    if lost:
+                        recording = False
+                    else:
+                        clip = bytearray()
+                        print("button held too long: dropped", flush=True)
+                    if held:
+                        self.redraw()
+                if button.long(now, self.ask):
                     if self.ask:
-                        down_at = None
+                        button.down_at = None
                         self.gesture(0, True, now - 1.2)
                     elif not self.muted:
-                        held = True
-                        self.stop_talking.set()
-                        self.follow_until = 0
+                        button.held = True
+                        if self.choice:  # holding answers the question: what follows is still wanted
+                            self.stop_talking.set()
+                            self.follow_until = 0
+                        else:
+                            self.hush()
                         self.poke()
                         self.face("listen", "Raoul", "release to send")
-                if clicks and not down_at and now - click_at > 0.4:
-                    n, clicks = clicks, 0
-                    self.gesture(n, False, first)
+                if clicked := button.clicked(now):
+                    self.gesture(clicked[0], False, clicked[1])
                 try:
                     chunk = self.board.audio.get(timeout=0.05)
                 except queue.Empty:
                     continue
-                if down_at and not self.ask and not self.muted:
+                if button.down_at and not self.ask and not self.muted:
                     clip += chunk
                     continue
                 if self.muted or self.ask or self.talking.is_set() or time.time() < self.mute_until:
                     pre.clear()
                     claps.clear()
-                    recording, loud, onset = False, 0, 0
+                    recording, loud = False, 0
                     continue
                 x = np.frombuffer(chunk, np.int16).astype(np.float32)
                 level = float(np.sqrt(np.mean((x - x.mean()) ** 2))) if len(x) else 0.0
                 voiced = level > max(350.0, floor * 3)
                 if not recording:
-                    # two sharp claps: say hello
-                    # a clap is very loud and gone within 100 ms; speech and our own jingles are not
-                    if level > 3500 and level > floor * 12 and not onset and loud == 0:
-                        onset = now
-                    clapped = bool(onset) and level < 1200 and now - onset < 0.1
-                    if onset and (clapped or now - onset >= 0.1):
-                        print(f"bang {'short: clap' if clapped else 'too long: ignored'}, after {level:.0f} "
-                              f"{time.strftime('%H:%M:%S')}", flush=True)
-                        onset = 0
-                    if clapped:
-                        if claps and now - claps[-1] > 1.0:
-                            claps.clear()
-                        claps.append(now)
-                        if len(claps) == 2 and claps[1] - claps[0] > 0.15 and now > self.mute_until + 2:
-                            claps.clear()
-                            pre.clear()
-                            loud = 0
-                            self.poke()
-                            self.chime("wake")
-                            print("two claps: waving", flush=True)
-                            self.show_for(3, "wave", "Hello!", "I heard you clap")
-                            continue
+                    if claps.twice(level, floor, loud == 0, now, self.mute_until):  # say hello
+                        pre.clear()
+                        loud = 0
+                        self.poke()
+                        self.chime("wake")
+                        print("two claps: waving", flush=True)
+                        self.show_for(3, "wave", "Hello!", "I heard you clap")
+                        continue
                     pre.append(chunk)
                     if not voiced:
                         floor = min(2000.0, 0.99 * floor + 0.01 * level)
@@ -1372,7 +1454,8 @@ class Hub:
                         early = worker.submit(self.voice.transcribe, bytes(clip))
                     if quiet >= 30 or len(clip) > 20 * 2 * RATE:  # 0.6 s of silence
                         recording, loud = False, 0
-                        self.heard(bytes(clip), need_wake=not time.time() < self.follow_until, draft=early)
+                        said.put((bytes(clip), not time.time() < self.follow_until, early))
+                        self.follow_until = 0  # not left open while this waits to be written down
                         early = None
             except Exception as e:  # keep listening whatever happens
                 print("listen error:", repr(e), flush=True)
@@ -1515,7 +1598,10 @@ def make_handler(hub, token):
                     hub.owed.pop(a.get("name"), None)
                     if TEST:
                         print("said:", ascii_text(a["text"]), flush=True)
-                    hub.say(a["text"], a.get("lang"))
+                    since = a.get("since")
+                    since = hub.stops if since is None else since
+                    hub.say(a["text"], a.get("lang"), since=since)
+                    return self.reply({"ok": True, "stops": hub.stops, "stopped": hub.stops != since})
                 elif self.path == "/timer":
                     if a.get("cancel") is not None:
                         hub.timers.cancel(a["cancel"])
@@ -1527,8 +1613,12 @@ def make_handler(hub, token):
                     hub.show_for(20, "idle", a["value"], a.get("label", ""))
                 elif self.path == "/update":  # new board firmware, from a file on this machine
                     data = pathlib.Path(a["path"]).read_bytes()
-                    for off in range(0, len(data), 4096):
-                        hub.board.send("U", struct.pack("<II", off, len(data)) + data[off:off + 4096])
+                    with hub.io_lock:  # a look being sent waits for the same answers from the board
+                        for off in range(0, len(data), 4096):
+                            hub.board.send("U", struct.pack("<II", off, len(data)) + data[off:off + 4096])
+                            # as for a look: a cable loses what the board cannot keep. After the last block it restarts.
+                            if isinstance(getattr(hub.board, "link", None), UsbLink) and off + 4096 < len(data):
+                                hub.board.caught_up()
                     return self.reply({"sent": len(data)})
                 elif self.path == "/show":
                     hub.poke()

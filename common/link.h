@@ -9,6 +9,10 @@
 #include <mbedtls/aes.h>
 #include <mbedtls/md.h>
 
+#ifndef RAOUL_MDNS  // the name on the network: platformio.ini gives the second board its own
+#define RAOUL_MDNS "raoul"
+#endif
+
 static const uint16_t LINK_PORT = 8766;
 
 struct Cipher {
@@ -70,7 +74,7 @@ static void acceptTask(void *) {
       vTaskDelay(500);
       continue;
     }
-    if (!named) named = MDNS.begin("raoul");
+    if (!named) named = MDNS.begin(RAOUL_MDNS);
     if (server < 0) {
       server = socket(AF_INET, SOCK_STREAM, 0);
       int yes = 1;

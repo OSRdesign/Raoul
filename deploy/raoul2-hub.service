@@ -3,9 +3,11 @@ Description=Second Raoul hub (Core2)
 After=network-online.target raoul-hub.service
 
 [Service]
+# Replaced on update: your settings go in ~/raoul-hub/raoul2.env
 WorkingDirectory=%h/raoul-hub
 ExecStart=%h/raoul-hub/.venv/bin/python -u hub.py
 Environment=RAOUL_BOARD=core2 RAOUL_PORT=8767 RAOUL_STT=http://127.0.0.1:8765 RAOUL_LINK=wifi HF_HUB_DISABLE_TELEMETRY=1 HF_HUB_OFFLINE=1
+EnvironmentFile=-%h/raoul-hub/raoul2.env
 Restart=always
 RestartSec=3
 

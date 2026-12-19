@@ -4,6 +4,8 @@ wifi.json
 wifi-core2.json
 ha.json
 brain-mcp-*.json
+brain-prompt-*.txt
+raoul*.env
 # what he hears, sees and remembers
 memory.md
 persona*.md
@@ -15,6 +17,10 @@ shots/
 captures/
 screen*.png
 hub/*.png
+# written by tools/
+tour.png
+test_*.pcm
+channel_screen.txt
 *.jpg
 # this machine
 hub/remote.txt

@@ -87,3 +87,4 @@ def against_board():
 
 against_board() if "--board" in sys.argv else against_stand_in()
 print("FAILED" if failures else "all passed", *failures)
+sys.exit(1 if failures else 0)

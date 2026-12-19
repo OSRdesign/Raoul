@@ -3,6 +3,7 @@ Description=Raoul brain (Claude)
 After=raoul-hub.service
 
 [Service]
+# Replaced on update: your settings go in ~/raoul-hub/raoul.env
 WorkingDirectory=%h/raoul-hub
 ExecStart=%h/raoul-hub/.venv/bin/python -u brain.py
 Environment=PATH=%h/.local/bin:/usr/bin:/bin
