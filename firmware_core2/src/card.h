@@ -11,6 +11,7 @@ static int sdLines = 0;  // data lines that work: 4, or 1 on a card that will no
 static const char *SOUNDS = "/raoul/sounds";
 
 static void sdBegin() {
+  SD_MMC.end();  // again, after a card was taken out and put back
   SD_MMC.setPins(38, 40, 39, 41, 48, 47);  // clock, command, data 0..3
   sdOk = SD_MMC.begin("/sdcard", false, false, 20000);  // four data lines; never formats
   sdLines = 4;
@@ -24,6 +25,14 @@ static void sdBegin() {
   sdMB = SD_MMC.totalBytes() / (1024 * 1024);
   SD_MMC.mkdir("/raoul");
   SD_MMC.mkdir(SOUNDS);
+}
+
+// the sounds' folder, mounted again once if it cannot be read (a card pulled out and pushed back)
+static File sdFolder() {
+  File dir = sdOk ? SD_MMC.open(SOUNDS) : File();
+  if (dir && dir.isDirectory()) return dir;
+  sdBegin();
+  return sdOk ? SD_MMC.open(SOUNDS) : File();
 }
 
 static bool soundPath(const char *name, char *path) {
@@ -51,8 +60,8 @@ static void sdStore(const uint8_t *buf, uint32_t len) {
 // "snd=name:size,name:size" for the status, so the hub knows what is missing
 static int sdList(char *out, size_t room) {
   int n = 0;
-  if (!sdOk) return 0;
-  File dir = SD_MMC.open(SOUNDS);
+  File dir = sdFolder();
+  if (!dir) return 0;
   for (File f = dir.openNextFile(); f && n < (int)room - 40; f = dir.openNextFile()) {
     String name = f.name();
     if (name.endsWith(".raw")) n += snprintf(out + n, room - n, "%s%s:%u", n ? "," : "", name.substring(0, name.length() - 4).c_str(), (unsigned)f.size());

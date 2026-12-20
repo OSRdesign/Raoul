@@ -364,12 +364,12 @@ static void handle(char type, uint8_t *buf, uint32_t len, int from) {
                        played, junk, up ? WiFi.localIP().toString().c_str() : wifiSsid.length() ? "joining" : "off",
                        up ? (int)WiFi.RSSI() : 0, millis() / 1000, (int)esp_reset_reason(), level, mv, charging, (unsigned)charId);
 #ifdef RAOUL_FNK
-      if (sdOk) {
-        n += snprintf(s + n, sizeof(s) - n, " sd=%u sdl=%d snd=", (unsigned)sdMB, sdLines);
-        n += sdList(s + n, sizeof(s) - n);
-      } else {
-        n += snprintf(s + n, sizeof(s) - n, " sd=none");
-      }
+      char sounds[260];
+      sounds[0] = 0;
+      if (sdOk) sdList(sounds, sizeof(sounds));  // remounts a card that was pulled out and pushed back
+      else sdBegin();                            // or one put in after the start
+      n += sdOk ? snprintf(s + n, sizeof(s) - n, " sd=%u sdl=%d snd=%s", (unsigned)sdMB, sdLines, sounds)
+                : snprintf(s + n, sizeof(s) - n, " sd=none");
 #endif
       sendFrame('H', (const uint8_t *)s, n, from);
       break;
