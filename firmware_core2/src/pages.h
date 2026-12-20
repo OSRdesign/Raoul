@@ -181,7 +181,8 @@ static void pagesBegin() {
   }
 
   p = pageBox[PAGE_SETTINGS];
-  both(words(p, &font16, 0xEBEEF5, 10, 6, 200, ""), "Settings", "Réglages");
+  both(words(p, &font16, 0xEBEEF5, 10, 6, 120, ""), "Settings", "Réglages");
+  if (sdOk) lv_label_set_text_fmt(words(p, &font14, 0x8C94A5, 120, 8, 112, "", LV_TEXT_ALIGN_RIGHT), "SD %u.%u GB", (unsigned)(sdMB / 1024), (unsigned)(sdMB % 1024 * 10 / 1024));
   slider(p, 28, "Volume", "Volume", volFill, volKnob);
   slider(p, 80, "Light", "Lumière", briFill, briKnob);
   tile(p, 8, "Flip", "Tourner", "180°", "180°", 0xEBEEF5);

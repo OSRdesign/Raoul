@@ -209,6 +209,7 @@ static int uiBright = 80;    // percent, set by the hub
 static bool uiFrench = true;  // for the few words the board says by itself
 
 static void uiLight();  // below the pages: it depends on which one is up
+#include "card.h"
 #include "pages.h"
 
 static void uiLight() {

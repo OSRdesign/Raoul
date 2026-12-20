@@ -123,6 +123,13 @@ class Board:
         self.reader = threading.Thread(target=self._reader, daemon=True)
         self.reader.start()
 
+    def on_card(self):
+        """{sound: bytes} of what is on the board's SD card, or None when it has none."""
+        found = re.search(r" sd=\d+ sdl=\d snd=(\S*)", self.status)
+        if not found:
+            return None
+        return {k: int(v) for k, v in (p.split(":") for p in found.group(1).split(",") if ":" in p)}
+
     def _open(self):
         only = os.environ.get("RAOUL_LINK")  # "usb" or "wifi"
         port = usb_port() if only != "wifi" else None
@@ -562,6 +569,7 @@ class Hub:
         self.mute_until = 0.0
         self.muted = False
         self.volume = 1.0
+        self.card_lock = threading.Lock()
         self.ask = None  # {event, answer}
         self.load_settings()
         self.board.greet = self.greeted  # again whenever the board (re)appears
@@ -987,7 +995,16 @@ class Hub:
                 self.stop_talking.clear()
                 self.mute_until = time.time() + 3
                 try:
-                    self.stream(sounds.get(name))
+                    pcm = sounds.get(name)
+                    if (getattr(self.board, "on_card", lambda: None)() or {}).get(name) == len(pcm):
+                        self.board.send("J", name.encode())  # the board plays it from its card
+                        end = time.time() + len(pcm) / (2 * RATE) + 0.25
+                        while time.time() < end and not self.stop_talking.is_set():
+                            time.sleep(0.02)
+                        if self.stop_talking.is_set():
+                            self.board.send("Q")
+                    else:
+                        self.stream(pcm)
                 except RuntimeError:
                     pass
                 self.mute_until = time.time() + 0.25
@@ -1361,6 +1378,24 @@ class Hub:
     def greeted(self):
         self.shown, self.timed = None, 0.0
         self.send_settings()
+        threading.Thread(target=self.sync_card, daemon=True).start()
+
+    def sync_card(self):
+        """The chimes the board's SD card lacks are copied onto it; from then on the board plays them itself."""
+        have = self.board.on_card() if CORE2 else None
+        if have is None or not self.card_lock.acquire(blocking=False):
+            return
+        try:
+            for name in sounds.TUNES:
+                pcm = sounds.get(name)
+                if name in ("count", "shutter") or have.get(name) == len(pcm):
+                    continue
+                for off in range(0, len(pcm), 4096):
+                    self.board.send("D", bytes([off > 0]) + name.encode() + b"\0" + pcm[off:off + 4096])
+                    time.sleep(0.03)
+            self.board.send("?")
+        finally:
+            self.card_lock.release()
 
     def overview(self):
         """"volume, timer end, timer label", then a row per session and per agent under it. Times are local."""

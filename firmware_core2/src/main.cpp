@@ -279,6 +279,7 @@ void setup() {
   M5.Speaker.end();
   linkBegin();
   ring = (uint8_t *)ps_malloc(RING);
+  sdBegin();
   uiBegin();
   xTaskCreatePinnedToCore(audioTask, "audio", 6144, nullptr, 5, nullptr, 0);
 }
@@ -342,13 +343,15 @@ static void handle(char type, uint8_t *buf, uint32_t len, int from) {
     case 'N': uiClockSet(buf, len); break;
     case 'O': uiOverview((char *)buf); break;
     case 'G': uiPhoto(buf, len); break;
+    case 'D': sdStore(buf, len); break;
+    case 'J': sdPlay((char *)buf, uiVolume, queueAudio); break;
     case 'L': break;  // the hub's LED colour: no LED on this board
     case 'S': sendFrame('I', nullptr, 0); break;  // no camera
     case 'X': sendFrame('X', (const uint8_t *)uiShadow(), SCREEN_W * SCREEN_H * 2); break;
     case 'W': if (from == 1) linkProvision((char *)buf); break;
     case 'K': if (from == 1) cryptoCheck(buf, len); break;
     case '?': {
-      char s[192];
+      char s[420];
       int level, charging, mv;
       {
         I2cGuard g;
@@ -360,6 +363,14 @@ static void handle(char type, uint8_t *buf, uint32_t len, int from) {
       int n = snprintf(s, sizeof(s), "raoul 3 played=%u junk=%u wifi=%s rssi=%d up=%lu reset=%d board=" RAOUL_BOARD_NAME " bat=%d mv=%d chg=%d char=%x",
                        played, junk, up ? WiFi.localIP().toString().c_str() : wifiSsid.length() ? "joining" : "off",
                        up ? (int)WiFi.RSSI() : 0, millis() / 1000, (int)esp_reset_reason(), level, mv, charging, (unsigned)charId);
+#ifdef RAOUL_FNK
+      if (sdOk) {
+        n += snprintf(s + n, sizeof(s) - n, " sd=%u sdl=%d snd=", (unsigned)sdMB, sdLines);
+        n += sdList(s + n, sizeof(s) - n);
+      } else {
+        n += snprintf(s + n, sizeof(s) - n, " sd=none");
+      }
+#endif
       sendFrame('H', (const uint8_t *)s, n, from);
       break;
     }
