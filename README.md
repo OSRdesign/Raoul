@@ -10,8 +10,9 @@ watch what it is doing and approve a command from across the desk.
 
 ![Raoul on a LAFVIN ESP32-S3 board and on an M5Stack Core2](docs/img/hero.png)
 
-> **Early release.** Tested from scratch on the LAFVIN board with one Windows PC. The web flasher works. The Core2 image and a fresh
-> server installation (with Wi-Fi and Home Assistant) have not been tested from scratch yet. Reports are welcome.
+> **Early release.** The 0.6.0 firmware was tried on a Core2 flashed by cable, keeping its Wi-Fi settings. The new LAFVIN image
+> has not been run on a board yet. The downloadable images themselves, a first installation on the Core2 and a fresh server
+> installation (with Wi-Fi and Home Assistant) have not been tested from scratch. Reports are welcome.
 
 ## What he does
 
