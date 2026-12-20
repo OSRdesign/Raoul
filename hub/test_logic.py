@@ -346,6 +346,8 @@ check("a message received is said aloud", hub.receive_message("on mange") and (t
 # ---- characters
 import struct, zlib
 import characters
+for said in ("Mets la luminosit\u00e9 \u00e0 30%.", "Mais la luminosit\u00e9 \u00e0 30%."):
+    check(f"brightness as heard: {ascii(said)}", H.level_command(said) == ("brightness", 30))
 for said, key in [("become Bip", "bip"), ("deviens Hulotte", "hulotte"), ("sois Sergent Pik !", "pik"),
                   ("transforme-toi en Grognon", "grognon"), ("change into Fantine", "fantine"), ("redeviens Raoul", "raoul")]:
     check(f"asked for: {said}", characters.asked_for(said) == key)
@@ -530,7 +532,7 @@ voice.synth = short_synth
 # ---- what follows a reply is not taken without the name while it is still being written down
 time.sleep(1)
 got, gate = [], threading.Event()
-hub.heard = lambda pcm, need_wake, draft=None: (got.append(need_wake), gate.wait(10))
+hub.heard = lambda pcm, need_wake, draft=None, stops=None: (got.append(need_wake), gate.wait(10))
 hub.mute_until, hub.follow_until = 0, time.time() + 8
 feed(900, 40), feed(60, 60)
 feed(900, 40), feed(60, 60)
@@ -543,7 +545,7 @@ del hub.heard
 time.sleep(1)
 H.HOLD_MAX = 1
 heard = []
-hub.heard = lambda pcm, need_wake, draft=None: heard.append((len(pcm), need_wake))
+hub.heard = lambda pcm, need_wake, draft=None, stops=None: heard.append((len(pcm), need_wake))
 board.button.put(1)
 feed(900, 40)
 feed(60, 40)  # the second runs out here
@@ -726,6 +728,44 @@ boxes[0].put(("again", ""))
 time.sleep(2.5)
 check("and the next question starts one", len(started) >= 4 and any(p == "/say" for p, _ in posted))
 
+# a click takes back what was being listened to
+kept = Hub(FakeBoard(), voice)
+took = []
+kept.route = lambda text: took.append(text) or "home"
+voice.text = "what time is it"
+before = kept.stops
+kept.hush()
+kept.heard(b"\1\0" * 16000, False, None, before)
+check("words clicked away are not sent", not took)
+quiet_room = np.zeros(8000, np.int16).tobytes()
+talking = (np.random.default_rng(1).integers(-3000, 3000, 8000)).astype(np.int16).tobytes()
+check("a slow click in a quiet room is not speech", not H.spoken(quiet_room, 80) and H.spoken(talking, 80))
+# his brain can tell what the sessions were about, when that is turned on
+kept = Hub(FakeBoard(), voice)
+said = {"session_id": "s1", "cwd": "/x/radar", "hook_event_name": "UserPromptSubmit", "prompt": "fix the sweep"}
+os.environ.pop("RAOUL_SESSIONS", None)
+kept.event(said)
+check("sessions are not kept unless asked for", "Nothing" in kept.recent_sessions())
+os.environ["RAOUL_SESSIONS"] = "1"
+kept.event(said)
+kept.event({**said, "hook_event_name": "Stop", "last_assistant_message": "Sweep fixed. Jar note: hi"})
+report = kept.recent_sessions()
+check("sessions are reported", "radar" in report and "fix the sweep" in report and "Sweep fixed." in report
+      and "Jar note" not in report)
+os.environ.pop("RAOUL_SESSIONS")
+# a press takes the floor: nothing draws or speaks over it
+mine = FakeBoard()
+quiet = Hub(mine, voice)
+quiet.holding, quiet.last_face, quiet.muted, quiet.ask, quiet.choice = True, None, False, None, None
+quiet.render()
+check("nothing is drawn over a held button", not mine.sent)
+talker = threading.Thread(target=quiet.say, args=("Ding.", "en"), daemon=True)
+talker.start()
+time.sleep(0.6)
+check("nothing is said over a held button", not any(k == "P" for k, _ in mine.sent))
+quiet.holding = False
+talker.join(10)
+check("it is said once the button is let go", any(k == "P" for k, _ in mine.sent))
 print("FAILED:" if failures else "all passed", failures or "")
 hub.quit.set()
 sys.exit(1 if failures else 0)

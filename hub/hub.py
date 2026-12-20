@@ -365,7 +365,7 @@ def level_command(text):
         return what, "up"
     if re.fullmatch(down, rest):
         return what, "down"
-    m = re.fullmatch(r"(?:(?:mets|met|regle|passe|set|put) )?(\d{1,3}|maximum|max|fond|minimum|mini|moitie|half|" + "|".join(NUMBERS) + r")", rest)
+    m = re.fullmatch(r"(?:(?:mets|met|mais|mes|regle|passe|set|put) )?(\d{1,3}|maximum|max|fond|minimum|mini|moitie|half|" + "|".join(NUMBERS) + r")", rest)
     if m:
         v = m.group(1)
         named = {"maximum": 100, "max": 100, "fond": 100, "minimum": 10, "mini": 10, "moitie": 50, "half": 50, **NUMBERS}
@@ -462,6 +462,12 @@ class Voice:
             out = effect(out)
         out = expression.limit(out * 0.8)  # room for a shout to be louder, and never past the ceiling
         return (np.clip(out, -1, 1) * 32767).astype(np.int16).tobytes()
+
+
+def spoken(pcm, floor):
+    """Whether a held recording has a voice in it: a slow click records only the room, which the model hears as words."""
+    x = np.frombuffer(pcm, np.int16, len(pcm) // 640 * 320).reshape(-1, 320)
+    return int((x.std(axis=1) > max(350.0, floor * 3)).sum()) >= 8  # 0.16 s of sound
 
 
 class Button:
@@ -577,6 +583,7 @@ class Hub:
         states = [w["state"] for w in self.work.values() if w["name"] == name]
         return states[-1] if states else None
 
+    holding = False  # the button is down: the user has the floor, nothing else draws or speaks
     card = None  # (icon, value, label, until): a figure from the home, shown instead of the mascot
 
     def face(self, state, title="", body="", top=None, seconds=0, force=False):
@@ -613,7 +620,7 @@ class Hub:
         """The resting face: overrides first, then what the busiest Claude session is doing."""
         with self.state_lock:
             now = time.time()
-            if self.ask or self.choice or self.talking.is_set():
+            if self.holding or self.ask or self.choice or self.talking.is_set():
                 return
             if now < self.follow_until:
                 return self.face("turn", "Raoul", "just talk")
@@ -719,6 +726,8 @@ class Hub:
         name = e.get("hook_event_name", "")
         folder = os.path.basename(str(e.get("cwd") or "")) or "claude"
         finished = False
+        if os.environ.get("RAOUL_SESSIONS"):  # opt-in: anyone in earshot can ask about them
+            self.remember_exchange(sid, folder, e)
         ask = self.ask
         if ask and ask.get("sid") == sid and (name in ("Stop", "SessionEnd", "UserPromptSubmit") or (
                 name in ("PostToolUse", "PostToolUseFailure")
@@ -766,6 +775,27 @@ class Hub:
             timer.daemon = True
             timer.start()
         self.render()
+
+    history = {}  # id -> (folder, when, the last things said), in memory only
+
+    def remember_exchange(self, sid, folder, e):
+        who, field, most = {"UserPromptSubmit": ("user", "prompt", 500),
+                            "Stop": ("claude", "last_assistant_message", 1200)}.get(e.get("hook_event_name"), ("", "", 0))
+        text = str(e.get(field) or "").split("Jar note:")[0].strip()
+        if not text:
+            return
+        with self.state_lock:
+            said = self.history.get(sid, (None, None, []))[2]
+            self.history = {**self.history, sid: (folder, time.time(), (said + [f"{who}: {text[:most]}"])[-6:])}
+            while len(self.history) > 6:  # the sessions that spoke last
+                del self.history[min(self.history, key=lambda k: self.history[k][1])]
+
+    def recent_sessions(self):
+        with self.state_lock:
+            latest = sorted(self.history.items(), key=lambda kv: -kv[1][1])
+            return "\n\n".join(f"## project {folder} ({self.work.get(sid, {}).get('state', 'closed')}, "
+                               f"{int((time.time() - at) / 60)} minutes ago)\n" + "\n".join(said)
+                               for sid, (folder, at, said) in latest) or "Nothing heard from any session yet."
 
     # ---- permission requests
     @property
@@ -958,6 +988,8 @@ class Hub:
             pages.append((at, c))
             at += seconds * len(c) / total
         self.last_said = (text, lang)
+        while self.holding and not self.quit.is_set():  # never over someone holding the button
+            time.sleep(0.05)
         with self.io_lock:
             self.stop_talking.clear()
             if since not in (None, self.stops):  # stopped while the words were being made into sound
@@ -1109,7 +1141,7 @@ class Hub:
     def dress(self):
         """Send the look to a board that wears another one. Old firmware reports none, and is left alone."""
         worn = re.search(r" char=([0-9a-f]+)", self.board.status)
-        if not worn or self.ask or self.choice or self.talking.is_set():
+        if not worn or self.holding or self.ask or self.choice or self.talking.is_set():
             return
         key = self.character
         want = characters.board_id(key)
@@ -1383,8 +1415,20 @@ class Hub:
                         button.press(now)
                         if not self.ask:
                             recording, clip = False, bytearray()
+                            self.holding = True  # the press comes first, over whatever he is doing
+                            if self.choice:  # pressing answers the question: the rest is still wanted
+                                self.stop_talking.set()
+                            else:
+                                self.hush()
+                            if not self.muted and not self.choice:
+                                self.poke()
+                                self.face("listen", "Raoul", "release to send")
                     elif button.release(now, self.ask):
-                        said.put((bytes(clip), False))
+                        if spoken(bytes(clip), floor):
+                            said.put((bytes(clip), False, None, self.stops))
+                        else:  # a slow click: just a click
+                            self.holding = False
+                            self.redraw()
                 lost = not self.board.connected.is_set()
                 if lost or button.stuck(now):  # the "button up" may never come
                     held = button.held
@@ -1396,6 +1440,7 @@ class Hub:
                         print("button held too long: dropped", flush=True)
                     if held:
                         self.redraw()
+                self.holding = bool(button.down_at) and not self.ask
                 if button.long(now, self.ask):
                     if self.ask:
                         button.down_at = None
@@ -1454,7 +1499,7 @@ class Hub:
                         early = worker.submit(self.voice.transcribe, bytes(clip))
                     if quiet >= 30 or len(clip) > 20 * 2 * RATE:  # 0.6 s of silence
                         recording, loud = False, 0
-                        said.put((bytes(clip), not time.time() < self.follow_until, early))
+                        said.put((bytes(clip), not time.time() < self.follow_until, early, self.stops))
                         self.follow_until = 0  # not left open while this waits to be written down
                         early = None
             except Exception as e:  # keep listening whatever happens
@@ -1462,7 +1507,7 @@ class Hub:
                 recording = False
                 time.sleep(1)
 
-    def heard(self, pcm, need_wake, draft=None):
+    def heard(self, pcm, need_wake, draft=None, stops=None):
         if len(pcm) < RATE:  # under half a second
             if not need_wake:
                 self.follow_until = 0
@@ -1470,6 +1515,8 @@ class Hub:
         if not need_wake:
             self.face("think", "Hmm...", "")
         text = draft.result() if draft else self.voice.transcribe(pcm)
+        if stops not in (None, self.stops):  # clicked away while it was being written down
+            return self.render()
         self.card = None
         if self.choice:  # only an answer to the question counts; holding the button allows a free one
             if not self.pick(text) and not need_wake and text:
@@ -1579,6 +1626,8 @@ def make_handler(hub, token):
                                        "link": link.name if link else None, "device": hub.board.status, "sessions": [
                         {"name": s["name"], "hearing": s["hears_until"] > now, "active": k == hub.active}
                         for k, s in hub.sessions.items()]})
+                if self.path == "/sessions":
+                    return self.reply({"text": hub.recent_sessions()})
                 if self.path == "/inject" and TEST:
                     return self.reply({"to": "local" if hub.local_command(a["text"]) else hub.route(a["text"])})  # as speech goes
                 wait = min(float(a.get("wait", 0)), 25) if self.path == "/poll" else 0
@@ -1623,6 +1672,7 @@ def make_handler(hub, token):
                 elif self.path == "/show":
                     hub.poke()
                     hub.show_for(20, a.get("mood", "idle"), a["title"], a.get("body", ""))
+                    return self.reply({"ok": True, "stops": hub.stops})  # an answer begins: a press now drops it
                 elif self.path == "/see":
                     path = hub.see(bool(a.get("full")))  # the picture itself too: the hub may be on another PC
                     return self.reply({"path": str(path), "data": base64.b64encode(path.read_bytes()).decode()})

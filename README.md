@@ -133,6 +133,10 @@ Nothing is offered unless it can be read in full; edits and writes stay on the k
   use it on a network you trust. A paired board accepts new firmware over it. The Wi-Fi password is stored on the board.
 * The brain has no shell or file tools.
 
+**Questions about your sessions** are off by default. On a server, add `RAOUL_SESSIONS=1` to `raoul.env` (and
+`raoul2.env`) to let Raoul answer them: the hub then keeps the last requests and answers of your recent sessions in
+memory. Anyone within earshot can ask about them.
+
 ## For development
 `.claude-plugin/`, `skills/`, `hooks/`, `scripts/raoul.py` are the plugin; `hub/` speech, screen, button, link and tools;
 `firmware*/` faces and audio (PlatformIO), `common/` what the two boards share; `web/firmware/` the release images;
