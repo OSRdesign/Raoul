@@ -6,6 +6,8 @@
 #include <ESP_I2S.h>
 #define LGFX_USE_V1
 #include <LovyanGFX.hpp>
+#include <driver/rtc_io.h>
+#include <esp_sleep.h>
 
 static const int PIN_AMP = 1;  // low: amplifier on
 static const int PIN_BAT = 9;  // half the battery voltage
@@ -108,6 +110,10 @@ struct FnkBoard {
   } Speaker;
 
   struct {
+    void powerOff() {  // deep sleep: a touch or BOOT starts it again
+      extern void fnkSleep();
+      fnkSleep();
+    }
     int getBatteryVoltage() { return analogReadMilliVolts(PIN_BAT) * 2; }  // mV
     int getBatteryLevel() { return constrain((getBatteryVoltage() - 3300) / 9, 0, 100); }
     m5::Power_Class::Charge isCharging() { return m5::Power_Class::is_discharging; }  // no way to tell
@@ -132,3 +138,16 @@ struct FnkBoard {
 };
 
 static FnkBoard M5;
+
+void fnkSleep() {
+  digitalWrite(PIN_AMP, HIGH);
+  M5.Display.setBrightness(0);
+  M5.Display.sleep();
+  for (auto pin : {GPIO_NUM_0, GPIO_NUM_17}) {  // BOOT, and the touch panel's interrupt
+    rtc_gpio_pullup_en(pin);
+    rtc_gpio_pulldown_dis(pin);
+  }
+  esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON);
+  esp_sleep_enable_ext1_wakeup((1ULL << 0) | (1ULL << 17), ESP_EXT1_WAKEUP_ANY_LOW);
+  esp_deep_sleep_start();
+}

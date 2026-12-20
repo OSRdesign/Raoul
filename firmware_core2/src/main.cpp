@@ -58,6 +58,9 @@ static void sendFrame(char type, const uint8_t *data, uint32_t len, int to = 0) 
   xSemaphoreGive(txLock);
 }
 
+// what the user asks for on the screens: "volume 60", "bright 80", "hear 2"
+static void uiSend(const char *text) { sendFrame('E', (const uint8_t *)text, strlen(text)); }
+
 static int loudness(const int16_t *pcm, int n) {  // 0..7, roughly logarithmic
   uint32_t sum = 0;
   for (int i = 0; i < n; i++) sum += abs(pcm[i]);
@@ -73,7 +76,8 @@ static void pollButton() {
   static bool swallow = false;
   if (millis() - last < 20) return;
   last = millis();
-  int now, x = 0, y = 0;
+  static int x = 0, y = 0;  // where the finger is, or last was
+  int now;
   bool side;
   {
     I2cGuard g;
@@ -86,6 +90,7 @@ static void pollButton() {
       y = t.y;
     }
   }
+  uiFinger = now;
   if (uiAsking) {  // the glass answers the question instead of being the button
     static uint32_t id = 0;
     static int began = -1;  // which button the finger came down on: 1 allow, 0 deny, -1 neither
@@ -125,11 +130,48 @@ static void pollButton() {
     sendFrame('B', &b, 1);
   }
   stable = now != down ? stable + 1 : 0;
+  // On the face and the clock a finger held still is the button; a finger that moves is a swipe.
+  static int x0 = 0, y0 = 0;
+  static uint32_t since = 0;
+  static bool talking = false, moved = false, held = false;
   if (stable >= 2) {  // 40 ms debounce
     down = now;
     stable = 0;
-    uint8_t b = down;
-    sendFrame('B', &b, 1);
+    if (down) {
+      x0 = x, y0 = y, since = millis();
+      talking = moved = held = false;
+      uiActive = since;
+      if (uiDark) {  // the first touch only wakes the screen
+        uiGesture(G_TAP, -1, -1);
+        swallow = true;
+        down = 0;
+      }
+    } else if (talking) {
+      uint8_t b = 0;
+      sendFrame('B', &b, 1);
+    } else if (moved) {
+      int dx = x - x0, dy = y - y0;
+      uiGesture(abs(dx) > abs(dy) ? (dx < 0 ? G_LEFT : G_RIGHT) : (dy < 0 ? G_UP : G_DOWN), x, y);
+    } else if (!held) {
+      if (uiPage == PAGE_FACE) {  // a click: cancel, or half of the double-click that mutes
+        uint8_t b = 1;
+        sendFrame('B', &b, 1);
+        b = 0;
+        sendFrame('B', &b, 1);
+      } else
+        uiGesture(G_TAP, x0, y0);
+    }
+  }
+  if (down && !talking) {
+    moved |= abs(x - x0) > 30 || abs(y - y0) > 30;
+    if (!moved && uiTalkPage() && millis() - since > 220) {
+      talking = true;
+      uint8_t b = 1;
+      sendFrame('B', &b, 1);
+    } else if (!moved && !held && !uiTalkPage() && millis() - since > 1200) {
+      held = true;
+      uiGesture(G_LONG, x0, y0);
+    }
   }
 }
 
@@ -297,6 +339,8 @@ static void handle(char type, uint8_t *buf, uint32_t len, int from) {
     case 'V': uiSettings(buf, len); break;
     case 'F': uiFace((char *)buf); break;
     case 'R': uiAsk((char *)buf, len); break;
+    case 'N': uiClockSet(buf, len); break;
+    case 'O': uiOverview((char *)buf); break;
     case 'G': uiPhoto(buf, len); break;
     case 'L': break;  // the hub's LED colour: no LED on this board
     case 'S': sendFrame('I', nullptr, 0); break;  // no camera

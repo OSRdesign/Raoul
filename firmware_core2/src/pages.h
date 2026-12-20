@@ -1,0 +1,406 @@
+// The screens beside the face, on a touch board: clock, sessions and agents, settings. Swipe sideways to change.
+// Included by ui.h. The touch task only reports gestures (uiGesture); everything is drawn from the loop task.
+#pragma once
+#include <Preferences.h>
+#include <WiFi.h>
+#include <time.h>
+#include "digits.h"
+
+static void uiSend(const char *text);  // to the hub (main.cpp)
+
+enum Page { PAGE_FACE, PAGE_CLOCK, PAGE_SESSIONS, PAGE_SETTINGS, PAGES };
+enum Gesture : uint8_t { G_TAP, G_LONG, G_LEFT, G_RIGHT, G_UP, G_DOWN };
+struct Touched { uint8_t kind; int16_t x, y; };
+
+static volatile uint8_t uiPage = PAGE_FACE;
+static volatile bool uiDark = false, uiFinger = false;
+static volatile uint32_t uiActive = 0;  // the last touch, or the last time Raoul had something to say
+static QueueHandle_t touchQueue;
+
+static void uiGesture(uint8_t kind, int x, int y) {
+  Touched t = {kind, (int16_t)x, (int16_t)y};
+  xQueueSend(touchQueue, &t, 0);
+}
+
+static bool uiTalkPage() { return uiPage == PAGE_FACE || uiPage == PAGE_CLOCK; }
+
+// ---- what the hub tells
+struct Row { uint8_t depth; char state[10], name[28], act[52]; uint32_t since; };
+static const int MAX_ROWS = 16, SHOWN_ROWS = 7;
+static Row rows[MAX_ROWS];
+static int rowCount = 0, scrolled = 0, uiVolume = 100;
+static uint32_t timerDue = 0, clockBase = 0;  // local time = clockBase + millis()/1000, once the hub has told it
+static char timerLabel[32] = "";
+
+static uint32_t uiNow() { return clockBase ? clockBase + millis() / 1000 : 0; }
+
+static void uiClockSet(const uint8_t *buf, uint32_t len) {
+  if (len != 4) return;
+  uint32_t t;
+  memcpy(&t, buf, 4);
+  clockBase = t - millis() / 1000;
+}
+
+static char *field(char *&p, char sep) {
+  char *start = p, *end = strchr(p, sep);
+  if (end) *end = 0, p = end + 1;
+  else p += strlen(p);
+  return start;
+}
+
+// "volume\ttimer end\ttimer label", then one line per row: "depth\tstate\tname\tactivity\tsince"
+static void uiOverview(char *msg) {
+  char *p = msg, *head = field(p, '\n');
+  uiVolume = atoi(field(head, '\t'));
+  timerDue = strtoul(field(head, '\t'), nullptr, 10);
+  strlcpy(timerLabel, head, sizeof(timerLabel));
+  for (rowCount = 0; *p && rowCount < MAX_ROWS; rowCount++) {
+    char *line = field(p, '\n');
+    Row &r = rows[rowCount];
+    r.depth = atoi(field(line, '\t'));
+    strlcpy(r.state, field(line, '\t'), sizeof(r.state));
+    strlcpy(r.name, field(line, '\t'), sizeof(r.name));
+    strlcpy(r.act, field(line, '\t'), sizeof(r.act));
+    r.since = strtoul(line, nullptr, 10);
+  }
+  if (scrolled >= rowCount) scrolled = 0;
+}
+
+// ---- what is kept on the board
+static Preferences uiStore;
+static bool uiFlip = false;
+static int clockMin = 1;  // minutes of quiet before the clock; 0: never
+
+// ---- widgets
+static lv_obj_t *pageBox[PAGES], *clockText, *dateText, *miniMascot, *cardRow, *workDot, *workText, *timerText;
+static lv_obj_t *emptyText, *countText, *volFill, *volKnob, *briFill, *briKnob, *idleText, *wifiBar[4], *wifiUsb, *statusBox;
+struct RowView { lv_obj_t *box, *dot, *name, *act, *time; int index; };
+static RowView rowView[SHOWN_ROWS];
+
+static lv_obj_t *panel(lv_obj_t *parent, int x, int y, int w, int h, uint32_t color, int radius = 8) {
+  lv_obj_t *o = lv_obj_create(parent);
+  lv_obj_remove_style_all(o);
+  lv_obj_set_pos(o, x, y);
+  lv_obj_set_size(o, w, h);
+  lv_obj_set_style_radius(o, radius, 0);
+  lv_obj_set_style_bg_color(o, lv_color_hex(color), 0);
+  lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
+  lv_obj_clear_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+  return o;
+}
+
+static lv_obj_t *words(lv_obj_t *parent, const lv_font_t *font, uint32_t color, int x, int y, int w, const char *text,
+                       lv_text_align_t align = LV_TEXT_ALIGN_LEFT) {
+  lv_obj_t *l = lv_label_create(parent);
+  lv_obj_set_style_text_font(l, font, 0);
+  lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
+  lv_obj_set_style_text_align(l, align, 0);
+  lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+  lv_obj_set_pos(l, x, y);
+  lv_obj_set_size(l, w, lv_font_get_line_height(font));
+  lv_label_set_text(l, text);
+  return l;
+}
+
+static void say(lv_obj_t *l, const char *text) {
+  if (strcmp(lv_label_get_text(l), text)) lv_label_set_text(l, text);
+}
+
+static void show(lv_obj_t *o, bool yes) { yes ? lv_obj_clear_flag(o, LV_OBJ_FLAG_HIDDEN) : lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN); }
+
+// the words of the settings screen, set again when the language changes
+static struct { lv_obj_t *label; const char *en, *fr; } said[10];
+static int saidCount = 0;
+
+static void both(lv_obj_t *label, const char *en, const char *fr) { said[saidCount++] = {label, en, fr}; }
+
+static void slider(lv_obj_t *page, int y, const char *en, const char *fr, lv_obj_t *&fill, lv_obj_t *&knob) {
+  lv_obj_t *card = panel(page, 8, y, 304, 46, 0x181C24);
+  both(words(card, &font16, 0xEBEEF5, 10, 13, 90, ""), en, fr);
+  const char *sign[] = {"-", "+"};
+  for (int i = 0; i < 2; i++) {
+    lv_obj_t *b = panel(card, i ? 268 : 104, 8, 30, 30, 0x2D3442, 6);
+    words(b, &font24, 0xEBEEF5, 0, 1, 30, sign[i], LV_TEXT_ALIGN_CENTER);
+  }
+  panel(card, 146, 20, 110, 6, 0x2D3442, 3);
+  fill = panel(card, 146, 20, 10, 6, 0xDE7C5A, 3);
+  knob = panel(card, 146, 16, 14, 14, 0xEBEEF5, 7);
+}
+
+static void tile(lv_obj_t *page, int x, const char *en, const char *fr, const char *hintEn, const char *hintFr,
+                 uint32_t color) {
+  lv_obj_t *t = panel(page, x, 132, 96, 62, 0x181C24);
+  both(words(t, &font16, color, 0, 10, 96, "", LV_TEXT_ALIGN_CENTER), en, fr);
+  both(words(t, &font14, 0x8C94A5, 0, 36, 96, "", LV_TEXT_ALIGN_CENTER), hintEn, hintFr);
+}
+
+static void levels(lv_obj_t *fill, lv_obj_t *knob, int percent) {
+  int w = 110 * constrain(percent, 0, 100) / 100;
+  lv_obj_set_width(fill, max(w, 1));
+  lv_obj_set_x(knob, 146 + w - 7);
+}
+
+static void clockEvery() {
+  if (!clockMin) return lv_label_set_text(idleText, uiFrench ? "horloge : jamais  ·  toucher" : "clock: never  ·  tap to change");
+  lv_label_set_text_fmt(idleText, uiFrench ? "horloge après %d min  ·  toucher" : "clock after %d min  ·  tap to change", clockMin);
+}
+
+static void pagesBegin() {
+  touchQueue = xQueueCreate(6, sizeof(Touched));
+  uiStore.begin("raoul-ui");
+  uiFlip = uiStore.getBool("flip", false);
+  clockMin = uiStore.getInt("clock", 1);
+  if (uiFlip) M5.Display.setRotation(3);
+
+  for (int i = 1; i < PAGES; i++) {
+    pageBox[i] = panel(lv_scr_act(), 0, 0, SCREEN_W, SCREEN_H, 0x07090D, 0);
+    for (int d = 0; d < PAGES; d++)
+      panel(pageBox[i], 137 + d * 13, 230, d == i ? 6 : 4, d == i ? 6 : 4, d == i ? 0xEBEEF5 : 0x464C5A, 3);
+    show(pageBox[i], false);
+  }
+  lv_obj_t *p = pageBox[PAGE_CLOCK];
+  clockText = words(p, &fontDigits, 0xEBEEF5, 0, 42, SCREEN_W, "--:--", LV_TEXT_ALIGN_CENTER);
+  dateText = words(p, &font16, 0x8C94A5, 0, 128, SCREEN_W, "", LV_TEXT_ALIGN_CENTER);
+  miniMascot = lv_img_create(p);
+  cardRow = panel(p, 92, 174, 216, 46, 0x181C24);
+  workDot = panel(cardRow, 12, 12, 10, 10, 0xDE7C5A, 5);
+  workText = words(cardRow, &font14, 0xEBEEF5, 30, 6, 180, "");
+  timerText = words(cardRow, &font14, 0x8C94A5, 30, 25, 180, "");
+
+  p = pageBox[PAGE_SESSIONS];
+  words(p, &font16, 0xEBEEF5, 10, 6, 100, "Sessions");
+  countText = words(p, &font14, 0x8C94A5, 112, 7, 80, "");
+  emptyText = words(p, &font16, 0x8C94A5, 0, 108, SCREEN_W, "", LV_TEXT_ALIGN_CENTER);
+  for (auto &v : rowView) {
+    v.box = panel(p, 8, 0, 304, 38, 0x181C24, 7);
+    v.dot = panel(v.box, 8, 8, 8, 8, 0xDE7C5A, 4);
+    v.name = words(v.box, &font16, 0xEBEEF5, 24, 1, 200, "");
+    v.act = words(v.box, &font14, 0x8C94A5, 24, 19, 270, "");
+    v.time = words(v.box, &font14, 0x8C94A5, 232, 3, 64, "", LV_TEXT_ALIGN_RIGHT);
+    show(v.box, false);
+  }
+
+  p = pageBox[PAGE_SETTINGS];
+  both(words(p, &font16, 0xEBEEF5, 10, 6, 200, ""), "Settings", "Réglages");
+  slider(p, 28, "Volume", "Volume", volFill, volKnob);
+  slider(p, 80, "Light", "Lumière", briFill, briKnob);
+  tile(p, 8, "Flip", "Tourner", "180°", "180°", 0xEBEEF5);
+  tile(p, 112, "Screen", "Écran", "off", "éteindre", 0xEBEEF5);
+  tile(p, 216, "Power", "Arrêt", "hold: off", "maintenir", 0xFF8A8A);
+  idleText = words(p, &font14, 0x8C94A5, 0, 204, SCREEN_W, "", LV_TEXT_ALIGN_CENTER);
+  clockEvery();
+
+  // the signal and the battery stay on top of every screen
+  statusBox = panel(lv_layer_top(), 236, 2, 24, 20, 0x07090D, 0);
+  lv_obj_set_style_bg_opa(statusBox, LV_OPA_TRANSP, 0);
+  for (int i = 0; i < 4; i++) wifiBar[i] = panel(statusBox, i * 5, 13 - i * 3, 3, 5 + i * 3, 0x464C5A, 1);
+  wifiUsb = words(statusBox, &font14, 0x8C94A5, 0, 2, 24, "");
+}
+
+static void uiTurnTo(int page) {
+  uiPage = page;
+  for (int i = 1; i < PAGES; i++) show(pageBox[i], i == page);
+}
+
+static void uiWake() {
+  uiActive = millis();
+  if (uiDark) {
+    uiDark = false;
+    uiLight();
+  }
+}
+
+// Raoul has something to show on his face: whatever page is up gives way.
+static void uiAttention() {
+  uiWake();
+  if (uiPage != PAGE_FACE) uiTurnTo(PAGE_FACE), uiLight();
+}
+
+static bool uiNight() {
+  uint32_t now = uiNow();
+  int hour = now / 3600 % 24;
+  return now && (hour >= 22 || hour < 7);
+}
+
+static void tapped(const Touched &t) {
+  if (uiPage == PAGE_CLOCK) return uiTurnTo(PAGE_FACE);
+  if (uiPage == PAGE_SESSIONS) {
+    for (auto &v : rowView)
+      if (!lv_obj_has_flag(v.box, LV_OBJ_FLAG_HIDDEN) && t.y >= lv_obj_get_y(v.box) &&
+          t.y < lv_obj_get_y(v.box) + lv_obj_get_height(v.box)) {
+        char out[16];
+        snprintf(out, sizeof(out), "hear %d", v.index);
+        uiSend(out);
+      }
+    return;
+  }
+  if (t.y < 128 && t.y >= 26) {  // the two sliders: - , the bar itself, +
+    bool volume = t.y < 77;
+    int now = volume ? uiVolume : uiBright, to;
+    if (t.x >= 270) to = now + 10;
+    else if (t.x >= 144) to = (t.x - 154) * 100 / 110;
+    else if (t.x >= 100) to = now - 10;
+    else return;
+    to = constrain(to, volume ? 10 : 10, 100);
+    (volume ? uiVolume : uiBright) = to;
+    char out[16];
+    snprintf(out, sizeof(out), "%s %d", volume ? "volume" : "bright", to);
+    uiSend(out);
+    uiLight();
+  } else if (t.y >= 132 && t.y < 196) {
+    if (t.x < 108) {
+      uiFlip = !uiFlip;
+      uiStore.putBool("flip", uiFlip);
+      {
+        I2cGuard g;
+        M5.Display.setRotation(uiFlip ? 3 : 1);
+      }
+      lv_obj_invalidate(lv_scr_act());
+    } else if (t.x < 212) {
+      uiDark = true;
+      uiLight();
+    }
+  } else if (t.y >= 198) {
+    clockMin = clockMin == 1 ? 5 : clockMin == 5 ? 15 : clockMin == 15 ? 0 : 1;
+    uiStore.putInt("clock", clockMin);
+    clockEvery();
+  }
+}
+
+static void powerOff() {
+  lv_obj_t *bye = panel(lv_layer_top(), 0, 0, SCREEN_W, SCREEN_H, 0x000000, 0);
+  words(bye, &font24, 0xEBEEF5, 0, 92, SCREEN_W, uiFrench ? "Au revoir" : "Goodbye", LV_TEXT_ALIGN_CENTER);
+  words(bye, &font14, 0x8C94A5, 0, 132, SCREEN_W, uiFrench ? "BOOT ou toucher pour réveiller" : "BOOT or touch to wake",
+        LV_TEXT_ALIGN_CENTER);
+  lv_timer_handler();
+  for (uint32_t since = millis(); uiFinger || millis() - since < 1500;) delay(20);  // the finger must lift first
+  I2cGuard g;
+  M5.Power.powerOff();
+}
+
+static void gestures() {
+  Touched t;
+  while (xQueueReceive(touchQueue, &t, 0)) {
+    uiWake();
+    if (t.kind == G_LEFT) uiTurnTo((uiPage + 1) % PAGES);
+    else if (t.kind == G_RIGHT) uiTurnTo((uiPage + PAGES - 1) % PAGES);
+    else if (t.kind == G_UP && uiPage == PAGE_SESSIONS && scrolled < rowCount - 1) scrolled++;
+    else if (t.kind == G_DOWN && uiPage == PAGE_SESSIONS && scrolled > 0) scrolled--;
+    else if (t.kind == G_TAP) tapped(t);
+    else if (t.kind == G_LONG && uiPage == PAGE_SETTINGS && t.x >= 216 && t.y >= 132 && t.y < 196) powerOff();
+    else if (t.kind == G_LONG && uiPage != PAGE_SETTINGS) tapped(t);
+    uiLight();
+  }
+}
+
+static uint32_t stateColor(const char *state) {
+  return !strcmp(state, "ask") ? 0xFFD640 : !strcmp(state, "done") ? 0x5ADC78 : !strcmp(state, "oops") ? 0xFF8A8A
+         : !strcmp(state, "idle") ? 0x5AA9FF : 0xDE7C5A;
+}
+
+static void elapsed(char *out, size_t n, uint32_t since) {
+  uint32_t now = uiNow(), s = now > since && since ? now - since : 0;
+  if (!now || !since) *out = 0;
+  else if (s < 600) snprintf(out, n, "%u:%02u", (unsigned)(s / 60), (unsigned)(s % 60));
+  else snprintf(out, n, "%u min", (unsigned)(s / 60));
+}
+
+static void drawClock() {
+  static const char *const DAYS[2][7] = {{"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"},
+                                         {"dimanche", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi"}};
+  static const char *const MONTHS[2][12] = {
+      {"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"},
+      {"janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"}};
+  char text[64] = "--:--";
+  time_t now = uiNow();
+  struct tm tm;
+  gmtime_r(&now, &tm);  // the hub sends local time
+  if (now) snprintf(text, sizeof(text), "%02d:%02d", tm.tm_hour, tm.tm_min);
+  say(clockText, text);
+  if (now) snprintf(text, sizeof(text), "%s %d %s", DAYS[uiFrench][tm.tm_wday], tm.tm_mday, MONTHS[uiFrench][tm.tm_mon]);
+  say(dateText, now ? text : "");
+  bool night = uiNight();
+  lv_obj_set_style_text_color(clockText, lv_color_hex(night ? 0x96463C : 0xEBEEF5), 0);
+  int working = 0, open = 0;
+  for (int i = 0; i < rowCount; i++)
+    if (!rows[i].depth) open++, working += strcmp(rows[i].state, "idle") && strcmp(rows[i].state, "done");
+  bool timer = timerDue > (uint32_t)now && now;
+  show(miniMascot, !night);
+  show(cardRow, !night && (open || timer));
+  snprintf(text, sizeof(text), uiFrench ? "%d session%s au travail" : "%d session%s working", working, working > 1 ? "s" : "");
+  say(workText, text);
+  lv_obj_set_style_bg_color(workDot, lv_color_hex(working ? 0xDE7C5A : 0x5ADC78), 0);
+  uint32_t left = timer ? timerDue - now : 0;
+  snprintf(text, sizeof(text), "%s %u:%02u · %s", uiFrench ? "Minuteur" : "Timer", (unsigned)(left / 60), (unsigned)(left % 60), timerLabel);
+  say(timerText, timer ? text : "");
+}
+
+static void drawSessions() {
+  int y = 27, i = scrolled, open = 0;
+  for (int k = 0; k < rowCount; k++) open += !rows[k].depth;
+  for (auto &v : rowView) {
+    bool sub = i < rowCount && rows[i].depth;
+    int h = sub ? 24 : 38;
+    bool fits = i < rowCount && y + h <= 226;
+    show(v.box, fits);
+    if (!fits) continue;
+    const Row &r = rows[i];
+    char ago[16];
+    elapsed(ago, sizeof(ago), r.since);
+    lv_obj_set_pos(v.box, sub ? 30 : 8, y);
+    lv_obj_set_size(v.box, sub ? 282 : 304, h);
+    lv_obj_set_style_bg_color(v.box, lv_color_hex(sub ? 0x11141B : 0x181C24), 0);
+    lv_obj_set_y(v.dot, sub ? 8 : 15);
+    lv_obj_set_style_bg_color(v.dot, lv_color_hex(stateColor(r.state)), 0);
+    lv_obj_set_style_text_font(v.name, sub ? &font14 : &font16, 0);
+    lv_obj_set_pos(v.name, 24, sub ? 4 : 1);
+    lv_obj_set_width(v.name, sub ? 86 : 200);
+    lv_obj_set_pos(v.act, sub ? 112 : 24, sub ? 4 : 19);
+    lv_obj_set_width(v.act, sub ? 124 : 270);
+    lv_obj_set_pos(v.time, sub ? 212 : 232, sub ? 4 : 3);
+    say(v.name, r.name);
+    say(v.act, r.act);
+    say(v.time, ago);
+    v.index = i++;
+    y += h + 3;
+  }
+  char count[24];
+  snprintf(count, sizeof(count), uiFrench ? "%d ouverte%s" : "%d open%s", open, uiFrench && open > 1 ? "s" : "");
+  say(countText, open ? count : "");
+  say(emptyText, rowCount ? "" : uiFrench ? "Aucune session au travail" : "No session at work");
+}
+
+static void drawStatus(bool hidden) {
+  show(statusBox, !hidden);
+  bool joined = WiFi.status() == WL_CONNECTED;
+  int rssi = joined ? WiFi.RSSI() : -127, bars = !joined ? 0 : rssi > -55 ? 4 : rssi > -65 ? 3 : rssi > -75 ? 2 : 1;
+  bool radio = joined || WiFi.getMode() != WIFI_MODE_NULL;
+  say(wifiUsb, radio ? "" : LV_SYMBOL_USB);
+  for (int i = 0; i < 4; i++) {
+    show(wifiBar[i], radio);
+    lv_obj_set_style_bg_color(wifiBar[i], lv_color_hex(i < bars ? 0xEBEEF5 : 0x464C5A), 0);
+  }
+}
+
+// Once per loop: gestures at once, what changes with time twice a second.
+static void pagesTick(bool hidden) {
+  static uint32_t last = 0;
+  static uint8_t drawn = PAGE_FACE;
+  gestures();
+  if (clockMin && !uiDark && uiPage != PAGE_CLOCK && !uiFinger && millis() - uiActive > clockMin * 60000u) {
+    uiTurnTo(PAGE_CLOCK);
+    uiLight();
+  }
+  if (millis() - last < 500 && drawn == uiPage) return;
+  last = millis();
+  drawn = uiPage;
+  drawStatus(hidden || (uiPage == PAGE_CLOCK && uiNight()));
+  if (uiPage == PAGE_CLOCK) drawClock();
+  else if (uiPage == PAGE_SESSIONS) drawSessions();
+  else if (uiPage == PAGE_SETTINGS) {
+    for (int i = 0; i < saidCount; i++) say(said[i].label, uiFrench ? said[i].fr : said[i].en);
+    clockEvery();
+    levels(volFill, volKnob, uiVolume);
+    levels(briFill, briKnob, uiBright);
+  }
+}

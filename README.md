@@ -117,6 +117,16 @@ He listens in **French** by default; "speak English" and "parle francais" switch
 The button is the screen on the Core2, or its side power button for presses (a long hold on that one switches it
 off). On the LAFVIN board it is BOOT.
 
+## Screens (touch boards)
+
+Swipe sideways between the face, a clock, your sessions and the settings. Hold the face or the clock to talk.
+
+* **Clock:** comes up after a quiet minute (change it in Settings: 1, 5, 15 or never), dim red at night.
+* **Sessions:** what each Claude Code session is doing, with its agents underneath. Swipe up or down to scroll; tap one
+  to hear its last answer (needs questions about your sessions turned on, see Privacy).
+* **Settings:** volume, brightness, turn the picture round, screen off, and power off (hold it; a touch or BOOT wakes
+  an FNK0104B).
+
 ## Approving from the board
 Off until you run `/raoul:setup approve`. A session asking permission then shows the command:
 

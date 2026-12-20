@@ -208,11 +208,17 @@ static void uiBattery() {
 static int uiBright = 80;    // percent, set by the hub
 static bool uiFrench = true;  // for the few words the board says by itself
 
+static void uiLight();  // below the pages: it depends on which one is up
+#include "pages.h"
+
 static void uiLight() {
   int level = 40 + uiBright * 215 / 100;
   bool rest = !strcmp(look->state, "sleep") || !strcmp(look->state, "muted");
+  if (rest) level = max(40, level / 4);
+  if (uiPage == PAGE_CLOCK && uiNight()) level = 20;
+  if (uiDark) level = 0;
   I2cGuard g;  // not recursive: call uiLight() without the lock held
-  M5.Display.setBrightness(rest ? max(40, level / 4) : level);
+  M5.Display.setBrightness(level);
 }
 
 static void uiSettings(const uint8_t *buf, uint32_t len) {
@@ -300,6 +306,7 @@ static void uiAsk(char *msg, uint32_t len) {
   askId = id;
   askSince = millis();
   uiAsking = true;
+  uiAttention();
   I2cGuard g;
   M5.Display.setBrightness(40 + uiBright * 215 / 100);  // awake, to be read
 }
@@ -393,8 +400,10 @@ static void uiBegin() {
   lv_obj_set_height(cardLabel, 40);
   lv_obj_add_flag(cardBox, LV_OBJ_FLAG_HIDDEN);
 
+  digitsBegin();
+  pagesBegin();
   askBegin();
-  batteryText = lv_label_create(scr);
+  batteryText = lv_label_create(lv_layer_top());
   lv_obj_set_style_text_font(batteryText, &font14, 0);
   lv_obj_align(batteryText, LV_ALIGN_TOP_RIGHT, -6, 4);
   lv_label_set_text(batteryText, "");
@@ -428,6 +437,11 @@ static void uiFace(char *msg) {
     if (!strcmp(l.state, part[0])) next = &l;
   bool changed = next != look;
   look = next;
+  // he listens, speaks or has something to tell: back to the face. Sessions merely working do not pull the page away
+  static const char *const CALLS[] = {"listen", "turn", "speak", "ask", "approve", "photo", "look", "wave"};
+  bool calls = !strncmp(part[0], "card_", 5);
+  for (auto c : CALLS) calls |= !strcmp(part[0], c);
+  if (calls) uiAttention();
   uiLight();
   if (changed) {
     stateSince = millis();
@@ -534,5 +548,14 @@ static void uiTick() {
     else lv_obj_set_size(askBar, 304 - 304 * age / ASK_MS, 3);
   }
   uiBattery();
+  bool photo = !strcmp(look->state, "photo");
+  show(batteryText, !uiAsking && !photo && !(uiPage == PAGE_CLOCK && uiNight()));
+  pagesTick(uiAsking || photo);
+  if (uiPage == PAGE_CLOCK) {  // the mascot keeps him company, small
+    static int small = -1;
+    lv_img_set_zoom(miniMascot, 120);
+    lv_obj_set_pos(miniMascot, 46 - frames[0].header.w / 2, 196 - frames[0].header.h / 2);
+    if (small != shownFrame) small = shownFrame, lv_img_set_src(miniMascot, &frames[shownFrame < 0 ? 0 : shownFrame]);
+  }
   lv_timer_handler();
 }

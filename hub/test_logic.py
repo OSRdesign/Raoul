@@ -766,6 +766,24 @@ check("nothing is said over a held button", not any(k == "P" for k, _ in mine.se
 quiet.holding = False
 talker.join(10)
 check("it is said once the button is let go", any(k == "P" for k, _ in mine.sent))
+# the screens of a touch board: sessions with their agents, and what is tapped there
+tb = Hub(FakeBoard(), voice)
+ev = lambda name, **more: tb.event({"session_id": "s1", "cwd": "/x/radar", "hook_event_name": name, **more})
+ev("UserPromptSubmit")
+ev("PreToolUse", tool_name="Agent", tool_input={"subagent_type": "Explore", "description": "survey screens"})
+ev("SubagentStart", agent_id="a1", agent_type="Explore")
+table = tb.overview().split("\n")
+check("an agent is listed under its session", len(table) == 3 and table[1].split("\t")[2] == "radar"
+      and table[2].split("\t")[:4] == ["1", "agents", "Explore", "survey screens"] and tb.listed == ["s1", "s1"])
+ev("SubagentStop", agent_id="a1", agent_type="Explore")
+check("a finished agent is gone", len(tb.overview().split("\n")) == 2)
+kept_volume, kept_bright = tb.volume, tb.brightness
+tb.save_settings = lambda: None  # not the user's own settings file
+tb.screen_command("volume 60")
+tb.screen_command("bright 3")
+check("the sliders set volume and brightness", tb.volume == 0.6 and tb.brightness == 10)
+tb.screen_command("volume loud")
+check("nonsense from the screen is ignored", tb.volume == 0.6)
 print("FAILED:" if failures else "all passed", failures or "")
 hub.quit.set()
 sys.exit(1 if failures else 0)

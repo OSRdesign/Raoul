@@ -104,6 +104,7 @@ class Board:
     """Frames to and from the board. Reconnects by itself; incoming frames go to queues."""
 
     greet = None  # called when the board says hello for the first time, or after it restarted
+    command = None  # called with what was tapped on a touch board's screens
 
     def __init__(self):
         self.link = None
@@ -184,7 +185,7 @@ class Board:
             if len(buf) < i + 7:
                 return
             kind, n = chr(buf[i + 2]), struct.unpack_from("<I", buf, i + 3)[0]
-            if n > 4_000_000 or kind not in "ABIHXKY":
+            if n > 4_000_000 or kind not in "ABIHXKYE":
                 del buf[:i + 2]
                 continue
             if len(buf) < i + 7 + n:
@@ -213,6 +214,9 @@ class Board:
                 self.hello.put(self.status)
             elif kind == "Y":
                 self.taps.put(data)
+            elif kind == "E":  # asked for on the screens; answered off the reading thread, which it may wait on
+                if self.command:
+                    threading.Thread(target=self.command, args=(data.decode(errors="replace"),), daemon=True).start()
             elif kind == "K":
                 self.checks.put(data)
             else:
@@ -323,7 +327,7 @@ SCREEN_FR = {
     "Needs you": "\u00c0 toi", "Your turn": "\u00c0 toi", "just talk": "parle", "Mic off": "Micro coup\u00e9",
     "double-press to wake": "2 appuis pour r\u00e9veiller", "Zzz": "Zzz", "say Raoul to wake me": "dis Raoul pour me r\u00e9veiller",
     "Ready": "Pr\u00eat", "no session is listening": "aucune session n'\u00e9coute", "say Raoul, or hold BOOT": "dis Raoul, ou tiens BOOT",
-    "say Raoul, or touch me": "dis Raoul, ou touche-moi", "Listening": "J'\u00e9coute", "release to send": "rel\u00e2che pour envoyer",
+    "say Raoul, or touch me": "dis Raoul, ou touche-moi", "waiting at the keyboard": "au clavier", "Listening": "J'\u00e9coute", "release to send": "rel\u00e2che pour envoyer",
     "Hmm...": "Hmm...", "Hello!": "Salut !", "I heard you clap": "j'ai entendu un clap", "Sent!": "Envoy\u00e9 !",
     "now listening to you": "je t'\u00e9coute", "no session yet": "pas encore de session", "Look here": "Regarde",
     "Party!": "La f\u00eate !", "From the jar": "Du bocal", "Smile!": "Souris !", "BOOT to refuse": "BOOT pour refuser",
@@ -560,7 +564,10 @@ class Hub:
         self.volume = 1.0
         self.ask = None  # {event, answer}
         self.load_settings()
-        self.board.greet = self.send_settings  # again whenever the board (re)appears
+        self.board.greet = self.greeted  # again whenever the board (re)appears
+        self.board.command = self.screen_command
+        self.listed = []  # the session behind each row of the sessions screen
+        self.shown, self.timed = None, 0.0  # the rows and the time the screen has
         self.ask_lock = threading.Lock()
         self.last_face = None
         self.last_busy = time.time()
@@ -743,6 +750,17 @@ class Hub:
                 tool, args = e.get("tool_name", ""), e.get("tool_input") or {}
                 detail = args.get("description") or os.path.basename(str(args.get("file_path") or "")) \
                     or args.get("pattern") or ""
+                if name == "PreToolUse" and tool in ("Agent", "Task"):  # its description, for when the agent starts
+                    w["briefs"] = (w.get("briefs", []) + [(args.get("subagent_type") or "general-purpose",
+                                                          args.get("description") or "")])[-8:]
+                elif name == "SubagentStart":
+                    kind, briefs = e.get("agent_type") or "agent", w.get("briefs", [])
+                    brief = next((b for b in briefs if b[0] == kind), None)
+                    if brief:
+                        briefs.remove(brief)
+                    w.setdefault("agents", {})[e.get("agent_id")] = (kind, brief[1] if brief else "", time.time())
+                elif name == "SubagentStop":
+                    w.get("agents", {}).pop(e.get("agent_id"), None)
                 if name == "UserPromptSubmit":
                     w.update(state="think", detail="", since=time.time())
                 elif name == "PreToolUse" and not own_tool(tool):
@@ -1339,6 +1357,71 @@ class Hub:
     def send_settings(self):
         self.board.send("V", bytes([self.brightness, self.voice.lang == "fr"]))
 
+    # ---- a touch board's other screens: clock, sessions, settings
+    def greeted(self):
+        self.shown, self.timed = None, 0.0
+        self.send_settings()
+
+    def overview(self):
+        """"volume, timer end, timer label", then a row per session and per agent under it. Times are local."""
+        local = lambda t: int(t + time.localtime(t).tm_gmtoff) if t else 0
+        lang = getattr(self.voice, "lang", "en")
+        fit = lambda s, most: screen_text(on_screen(" ".join(str(s).split()), lang))[:most]
+        upcoming = self.timers and self.timers.next()
+        lines = [f"{round(self.volume * 100)}\t{local(upcoming[0]) if upcoming else 0}\t"
+                 f"{fit(upcoming[1], 24) if upcoming else ''}"]
+        listed = []
+        with self.state_lock:
+            busy = lambda w: w["state"] not in ("idle", "done")
+            for sid, w in sorted(self.work.items(), key=lambda kv: (kv[1]["state"] != "ask", not busy(kv[1]), -kv[1]["at"])):
+                agents = w.get("agents", {})
+                what = on_screen(TITLES.get(w["state"], "Ready"), lang)
+                if w["detail"] and w["detail"] != w["name"]:
+                    what += " - " + on_screen(w["detail"], lang)
+                if agents:
+                    what = f"{len(agents)} agent{'s' if len(agents) > 1 else ''} - {what}"
+                since = (w["since"] or w["at"]) if busy(w) else w["at"]
+                lines.append(f"0\t{w['state']}\t{fit(w['name'], 24)}\t{fit(what, 44)}\t{local(since)}")
+                listed.append(sid)
+                for kind, brief, at in agents.values():
+                    lines.append(f"1\tagents\t{fit(kind.split(':')[-1], 14)}\t{fit(brief, 30)}\t{local(at)}")
+                    listed.append(sid)
+        self.listed = listed[:16]
+        return "\n".join(lines[:17])
+
+    def screens(self):
+        if not CORE2:
+            return
+        now = time.time()
+        if now - self.timed > 600:
+            self.timed = now
+            self.board.send("N", struct.pack("<I", int(now + time.localtime(now).tm_gmtoff)))
+        msg = self.overview()
+        if msg != self.shown:
+            self.board.send("O", msg.encode()[:4000])
+            self.shown = msg
+
+    def screen_command(self, text):
+        what, _, value = text.partition(" ")
+        if not value.isdigit():
+            return
+        n = int(value)
+        if what == "volume":
+            self.volume = max(10, min(100, n)) / 100
+            self.save_settings()
+        elif what == "bright":
+            self.brightness = max(10, min(100, n))
+            self.save_settings()
+            self.send_settings()
+        elif what == "hear" and n < len(self.listed):  # that session's last answer, if he keeps them
+            if not os.environ.get("RAOUL_SESSIONS"):
+                return self.show_for(4, "card_info", "Off", "session questions are off")
+            said = self.history.get(self.listed[n], (None, None, []))[2]
+            last = next((s[8:] for s in reversed(said) if s.startswith("claude: ")), "")
+            if not last:
+                return self.show_for(4, "card_info", "...", "nothing heard from it yet")
+            self.say(speakable(last)[:320], follow=False)
+
     def read_note(self):
         try:
             note = random.choice(json.loads(NOTES_FILE.read_text(encoding="utf-8")))
@@ -1562,6 +1645,7 @@ class Hub:
                 self.expire()
                 self.dress()
                 self.render()
+                self.screens()
             except RuntimeError:
                 self.last_face = None
 
