@@ -1,7 +1,11 @@
 // Everything on the Core2's 320x240 screen, drawn with LVGL.
 #pragma once
 #include <Arduino.h>
+#ifdef RAOUL_FNK
+#include "fnk0104.h"
+#else
 #include <M5Unified.h>
+#endif
 #include <lvgl.h>
 #include "accents.h"
 #include "mono.h"

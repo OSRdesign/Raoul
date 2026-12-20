@@ -24,7 +24,7 @@ channel_screen.txt
 *.jpg
 # this machine
 hub/remote.txt
-hub/mac.txt
+hub/mac*.txt
 hub/*-tunnel.cmd
 approve.on
 *.log

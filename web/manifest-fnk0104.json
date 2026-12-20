@@ -1,0 +1,16 @@
+{
+  "name": "Raoul, Freenove FNK0104B",
+  "version": "0.7.0",
+  "new_install_prompt_erase": true,
+  "builds": [
+    {
+      "chipFamily": "ESP32-S3",
+      "parts": [
+        {
+          "path": "firmware/fnk0104.bin",
+          "offset": 0
+        }
+      ]
+    }
+  ]
+}

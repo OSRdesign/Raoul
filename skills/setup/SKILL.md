@@ -22,12 +22,14 @@ The helper is `python "${CLAUDE_PLUGIN_ROOT}/scripts/raoul.py"` (called RAOUL be
    If `old_manual_install` is true, say that hooks added by hand would run twice, and offer to remove them
    (`install_hooks.py --remove` in that older folder, and `claude mcp remove --scope user raoul`).
 2. Ask: which board(s) (M5Stack Core2, recommended for its touch screen; LAFVIN ESP32-S3 1.69", which has a camera;
-   both); this PC only or an always-on server; French or English to start with.
+   Freenove FNK0104B 2.8" touch, which the hub treats as a Core2;
+   several); this PC only or an always-on server; French or English to start with.
 3. `RAOUL install --lang fr|en` (several minutes: run it in the background and wait). Add `--board core2` when the Core2
    is the only board.
+   For a Freenove FNK0104B use `--board fnk0104` here; wherever a later step says Core2, it applies to it too.
 4. Flash, per board, unless it already runs Raoul. Ask the user to plug it in by USB, run `check` again for the port.
    Ask whether to save the factory firmware first (recommended, several minutes).
-   `RAOUL flash lafvin|core2 COMx [--backup]`. If it cannot connect: hold BOOT while plugging in, then retry.
+   `RAOUL flash lafvin|core2|fnk0104 COMx [--backup]`. The LAFVIN and the FNK0104 look alike on USB: ask which it is. If it cannot connect: hold BOOT while plugging in, then retry.
    A board that already has Raoul loses its Wi-Fi pairing when flashed this way: redo step 6.
    With other ESP32-S3 boards plugged in, write the start of Raoul's MAC address to `~/.raoul/hub/mac.txt`.
 5. Server, if wanted: ask for its ssh name; test `ssh -o BatchMode=yes NAME true`; check `claude` is installed and

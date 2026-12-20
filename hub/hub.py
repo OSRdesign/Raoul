@@ -61,13 +61,15 @@ def speakable(s):
 
 CORE2 = os.environ.get("RAOUL_BOARD") == "core2"  # M5Stack Core2: ../firmware_core2
 CORE2_USB = {(0x1A86, 0x55D4), (0x10C4, 0xEA60)}  # its serial chip, CH9102 or CP2104
+# RAOUL_USB=s3: a Core2 in all but the cable, on the chip's own USB (Freenove FNK0104)
+SERIAL_CHIP = CORE2 and os.environ.get("RAOUL_USB") != "s3"
 
 
 def usb_port():
-    if CORE2:
+    if SERIAL_CHIP:
         return next((p.device for p in serial.tools.list_ports.comports() if (p.vid, p.pid) in CORE2_USB), None)
     # With several ESP32-S3 boards plugged in, say which one is Raoul: RAOUL_MAC, or the file mac.txt
-    own = HERE / "mac.txt"
+    own = HERE / ("mac-core2.txt" if CORE2 else "mac.txt")
     mac = os.environ.get("RAOUL_MAC") or (own.read_text().strip() if own.exists() else "")
     return next((p.device for p in serial.tools.list_ports.comports()
                  if p.vid == 0x303A and p.pid == 0x1001 and (p.serial_number or "").upper().startswith(mac)), None)
@@ -76,8 +78,8 @@ def usb_port():
 class UsbLink:
     def __init__(self, port):
         s = serial.Serial()
-        s.port, s.baudrate, s.timeout, s.write_timeout = port, 921600 if CORE2 else 115200, 1, 3
-        s.dtr, s.rts = not CORE2, False  # on the Core2, DTR holds the mic's clock pin
+        s.port, s.baudrate, s.timeout, s.write_timeout = port, 921600 if SERIAL_CHIP else 115200, 1, 3
+        s.dtr, s.rts = not SERIAL_CHIP, False  # on the Core2, DTR holds the mic's clock pin
         s.open()
         if hasattr(s, "set_buffer_size"):
             s.set_buffer_size(rx_size=1 << 20)

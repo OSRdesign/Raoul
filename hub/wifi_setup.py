@@ -41,6 +41,8 @@ def hello(board, timeout=3):
 
 
 def main():
+    if os.environ.get("RAOUL_BOARD") == "core2" and hubctl.settings().get("RAOUL_USB"):
+        os.environ.setdefault("RAOUL_USB", hubctl.settings()["RAOUL_USB"])  # an FNK0104: not the Core2's serial chip
     # a hub on this PC that serves this same board holds its cable; any other is left alone
     same = (os.environ.get("RAOUL_BOARD") == "core2") == (hubctl.settings().get("RAOUL_BOARD") == "core2")
     was_running = same and not hubctl.REMOTE and hubctl.running()

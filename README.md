@@ -13,7 +13,8 @@ watch what it is doing and approve a command from across the desk.
 > **Early release.** The 0.6.0 firmware was tried on a Core2 and a LAFVIN board, each flashed by cable with its saved
 > settings kept. The new LAFVIN image was checked over USB; its Wi-Fi has not been tested. A full erase and flash from
 > the downloadable images, a first installation on the Core2 and a fresh server installation (with Wi-Fi and Home
-> Assistant) have not been tested from scratch. Reports are welcome.
+> Assistant) have not been tested from scratch. The Freenove FNK0104B is new: tried over USB only, not yet over Wi-Fi.
+> Reports are welcome.
 
 ## What he does
 
@@ -34,7 +35,7 @@ screen and some labels are redrawn.</sub>
 
 | You need | |
 |---|---|
-| Board | **M5Stack Core2** (recommended: touch screen), or LAFVIN ESP32-S3 1.69" (adds a camera), or both |
+| Board | **M5Stack Core2** (recommended: touch screen), LAFVIN ESP32-S3 1.69" (adds a camera), or Freenove FNK0104B 2.8" touch |
 | Computer | Windows PC with Claude Code, [Git](https://git-scm.com/download/win) (on PATH) and Python 3 |
 | Optional | a Linux machine reachable by ssh, for the always-on features |
 
@@ -141,10 +142,11 @@ memory. Anyone within earshot can ask about them.
 
 ## For development
 `.claude-plugin/`, `skills/`, `hooks/`, `scripts/raoul.py` are the plugin; `hub/` speech, screen, button, link and tools;
-`firmware*/` faces and audio (PlatformIO), `common/` what the two boards share; `web/firmware/` the release images;
+`firmware*/` faces and audio (PlatformIO; `firmware_core2` also builds the FNK0104B, `-e fnk0104`), `common/`
+what the boards share; `web/firmware/` the release images;
 `probe/` the hardware probe; `tools/` development scripts (bench, board and end-to-end checks, `flash.sh`).
 Release images: `pio run` in each firmware folder, then copy `firmware.factory.bin` to `web/firmware/lafvin.bin` or
-`core2.bin`; raise the version in `.claude-plugin/plugin.json`.
+`core2.bin` or `fnk0104.bin`; raise the version in `.claude-plugin/plugin.json`.
 Tests: `hub/test_logic.py` (no board needed), `hub/test_wifi.py`.
 Voices are [Piper](https://github.com/rhasspy/piper) voices, downloaded at install; see their model cards for licences.
 

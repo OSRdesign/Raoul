@@ -1,10 +1,10 @@
 """Everything /raoul:setup does, one step per command. Standard library only until "install" has run.
 
     check                           what is here: Python, boards on USB, what is already installed (JSON)
-    install [--lang en] [--board core2]   the hub into ~/.raoul/hub: files, Python packages, voices, speech model
-    flash lafvin|core2 PORT         put the ready-made firmware on a board  (--backup: keep the old one first)
+    install [--lang en] [--board core2|fnk0104]   the hub into ~/.raoul/hub: files, Python packages, voices, speech model
+    flash lafvin|core2|fnk0104 PORT  put the ready-made firmware on a board  (--backup: keep the old one first)
     allow [--remove]                let Raoul's say/show/listen/ask run without a prompt
-    server HOST [--board core2 | --core2] [--parakeet] [--lang en]    install the always-on part on HOST over ssh
+    server HOST [--board core2|fnk0104 | --core2] [--parakeet] [--lang en]    install the always-on part on HOST over ssh
     remove                          take out the permission rules and, with --files, ~/.raoul
 """
 import io
@@ -24,7 +24,8 @@ PYTHON = HUB / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/pyth
 CONFIG = pathlib.Path(os.environ.get("CLAUDE_CONFIG_DIR") or pathlib.Path.home() / ".claude")
 VOICES = ("en_US-ryan-medium", "fr_FR-upmc-medium", "en_US-hfc_male-medium", "en_GB-cori-medium", "fr_FR-siwis-medium",
           "en_GB-alan-medium", "en_US-joe-medium", "fr_FR-tom-medium", "en_US-lessac-medium")  # the last seven are the other characters'
-BOARDS = {"lafvin": ("esp32s3", {(0x303A, 0x1001)}), "core2": ("esp32", {(0x1A86, 0x55D4), (0x10C4, 0xEA60)})}
+BOARDS = {"lafvin": ("esp32s3", {(0x303A, 0x1001)}), "core2": ("esp32", {(0x1A86, 0x55D4), (0x10C4, 0xEA60)}),
+          "fnk0104": ("esp32s3", {(0x303A, 0x1001)})}  # to the hub, a Core2 on the chip's own USB
 RULES = [f"mcp__plugin_raoul_raoul__{t}" for t in ("say", "show", "listen", "ask")]  # the camera still asks
 
 
@@ -60,10 +61,11 @@ def ports():
     found = []
     for line in out.splitlines():
         name, _, device = line.partition("|")
-        for board, (_, ids) in BOARDS.items():
-            if any(f"VID_{v:04X}&PID_{p:04X}" in device.upper() for v, p in ids):
-                found.append({"board": board, "port": name.rsplit("(", 1)[-1].rstrip(")"),
-                              "id": device.rsplit("\\", 1)[-1]})
+        boards = [board for board, (_, ids) in BOARDS.items()
+                  if any(f"VID_{v:04X}&PID_{p:04X}" in device.upper() for v, p in ids)]
+        if boards:  # two boards share the ESP32-S3's own USB: ask which one it is
+            found.append({"board": " or ".join(boards), "port": name.rsplit("(", 1)[-1].rstrip(")"),
+                          "id": device.rsplit("\\", 1)[-1]})
     return found
 
 
@@ -101,7 +103,8 @@ def install(args):
         put("RAOUL_LANG", args[args.index("--lang") + 1])
     if "--board" in args:  # the main board; the LAFVIN needs no line
         board = args[args.index("--board") + 1]
-        put("RAOUL_BOARD", board if board == "core2" else None)
+        put("RAOUL_BOARD", "core2" if board in ("core2", "fnk0104") else None)
+        put("RAOUL_USB", "s3" if board == "fnk0104" else None)
     print("[2/4] Python packages (a few minutes the first time)")
     if not PYTHON.exists():
         run(*python, "-m", "venv", HUB / ".venv")
@@ -162,7 +165,8 @@ def server(args):
     if "--lang" in options:
         flags.append("--lang=" + options[options.index("--lang") + 1])
     if "--board" in options:
-        flags.append("--board=" + options[options.index("--board") + 1])
+        board = options[options.index("--board") + 1]  # a server reaches it by Wi-Fi: there, an FNK0104 is a Core2
+        flags.append("--board=" + ("core2" if board == "fnk0104" else board))
     pack = io.BytesIO()
     with tarfile.open(fileobj=pack, mode="w:gz") as tar:
         for folder in ("hub", "deploy"):

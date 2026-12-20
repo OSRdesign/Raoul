@@ -6,7 +6,11 @@
 // The "button" is a finger anywhere on the screen or on the three circles under it.
 // Mic and speaker share a pin: Raoul cannot hear while it speaks, and sends silence meanwhile.
 #include <Arduino.h>
+#ifdef RAOUL_FNK
+#include "fnk0104.h"
+#else
 #include <M5Unified.h>
+#endif
 #include <Update.h>
 #include <lvgl.h>
 #include "ui.h"
@@ -223,6 +227,9 @@ void setup() {
   Serial.setRxBufferSize(32768);
   Serial.setTxBufferSize(4096);
   Serial.begin(BAUD);
+#ifdef RAOUL_FNK
+  Serial.setTxTimeoutMs(200);  // native USB: nobody reading must not stall us
+#endif
   i2cLock = xSemaphoreCreateMutex();
   auto cfg = M5.config();
   cfg.serial_baudrate = 0;  // the frames own this UART
@@ -298,16 +305,17 @@ static void handle(char type, uint8_t *buf, uint32_t len, int from) {
     case 'K': if (from == 1) cryptoCheck(buf, len); break;
     case '?': {
       char s[192];
-      int level, charging;
+      int level, charging, mv;
       {
         I2cGuard g;
         level = M5.Power.getBatteryLevel();
+        mv = M5.Power.getBatteryVoltage();
         charging = M5.Power.isCharging() == m5::Power_Class::is_charging;
       }
       bool up = WiFi.status() == WL_CONNECTED;
-      int n = snprintf(s, sizeof(s), "raoul 3 played=%u junk=%u wifi=%s rssi=%d up=%lu reset=%d board=core2 bat=%d chg=%d char=%x",
+      int n = snprintf(s, sizeof(s), "raoul 3 played=%u junk=%u wifi=%s rssi=%d up=%lu reset=%d board=" RAOUL_BOARD_NAME " bat=%d mv=%d chg=%d char=%x",
                        played, junk, up ? WiFi.localIP().toString().c_str() : wifiSsid.length() ? "joining" : "off",
-                       up ? (int)WiFi.RSSI() : 0, millis() / 1000, (int)esp_reset_reason(), level, charging, (unsigned)charId);
+                       up ? (int)WiFi.RSSI() : 0, millis() / 1000, (int)esp_reset_reason(), level, mv, charging, (unsigned)charId);
       sendFrame('H', (const uint8_t *)s, n, from);
       break;
     }
