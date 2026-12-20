@@ -342,6 +342,8 @@ static void handle(char type, uint8_t *buf, uint32_t len, int from) {
     case 'R': uiAsk((char *)buf, len); break;
     case 'N': uiClockSet(buf, len); break;
     case 'O': uiOverview((char *)buf); break;
+    case 'T': uiHome((char *)buf); break;
+    case 'M': uiCatalog((char *)buf); break;
     case 'G': uiPhoto(buf, len); break;
     case 'D': sdStore(buf, len); break;
     case 'J': sdPlay((char *)buf, uiVolume, queueAudio); break;

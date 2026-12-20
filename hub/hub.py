@@ -19,6 +19,7 @@ import serial.tools.list_ports
 from PIL import Image
 
 import extras
+import house
 import sounds
 import wifilink
 
@@ -386,6 +387,23 @@ def level_command(text):
     return None
 
 
+ADD_TILE = re.compile(r"(?:add|put|pin|ajoute|ajouter|mets|met|epingle)\s+(.+?)\s+(?:to|on|onto|in|sur|dans|a|au)\s+"
+                      r"(?:the |my |mon |ma |l'|l |la |le )?(?:ecran |page )?(?:d'|de )?(?:home|house|maison|accueil)(?: screen| page| tiles?| ecran)?")
+TAKE_TILE = re.compile(r"(?:(?:remove|delete|drop|unpin|retire|enleve|enlever|supprime|efface)\s+(.+?)\s+(?:from|off|of|de|du|sur|dans|a)|"
+                       r"take\s+(.+?)\s+off)\s+(?:the |my |mon |ma |l'|l |la |le |d')?(?:ecran |page )?(?:d'|de )?(?:home|house|maison|accueil)(?: screen| page| tiles?| ecran)?")
+
+
+def tile_command(text):
+    """("add" | "remove", name) for a request about the Home screen, or None. Only if it says the home screen."""
+    t = " ".join(re.findall(r"[a-z0-9']+", ascii_text(text).lower().replace("\u2019", "'")))
+    t = re.sub(r"^(?:(?:please|s'il te plait|raoul|bob|hey|ok|peux tu|can you|could you) )+", "", t)
+    for kind, pattern in (("add", ADD_TILE), ("remove", TAKE_TILE)):
+        m = pattern.fullmatch(t)
+        if m:
+            return kind, next(g for g in m.groups() if g)
+    return None
+
+
 class Voice:
     def __init__(self):
         from piper import PiperVoice, SynthesisConfig
@@ -570,6 +588,9 @@ class Hub:
         self.muted = False
         self.volume = 1.0
         self.card_lock = threading.Lock()
+        self.house = house.House() if CORE2 and (HERE / "ha.json").exists() else None
+        self.tiled = None
+        self.listed_house = []
         self.ask = None  # {event, answer}
         self.load_settings()
         self.board.greet = self.greeted  # again whenever the board (re)appears
@@ -1285,6 +1306,8 @@ class Hub:
             self.say("D'accord, plus de validations." if fr else "Approvals are off.", follow=False)
         elif intercom_message(text):
             self.send_message(intercom_message(text))
+        elif CORE2 and tile_command(text):
+            self.edit_tiles(*tile_command(text))
         elif level_command(text):
             self.set_level(*level_command(text))
         elif re.fullmatch(r"(take a (picture|photo|selfie)|prends une (photo|image))", t):
@@ -1292,6 +1315,26 @@ class Hub:
         else:
             return False
         return True
+
+    def edit_tiles(self, what, name):
+        fr = self.voice.lang == "fr"
+        if not self.house:
+            return self.say("Home Assistant n'est pas relié." if fr else "Home Assistant is not linked.", follow=False)
+        try:
+            result, names = self.house.edit(what == "add", name)
+        except OSError:
+            result, names = "none", []
+        said = {
+            "done": (f"{names[0] if names else ''} est ajouté à l'écran maison." if what == "add" else f"{names[0] if names else ''} est retiré de l'écran maison.",
+                     f"{names[0] if names else ''} added to the home screen." if what == "add" else f"{names[0] if names else ''} removed from the home screen."),
+            "none": (f"Je ne trouve pas {name} dans la maison.", f"I can't find {name} in the house."),
+            "absent": (f"{name} n'est pas sur l'écran maison.", f"{name} is not on the home screen."),
+            "already": ("C'est déjà sur l'écran maison.", "It is already on the home screen."),
+            "full": ("L'écran maison est plein : retire d'abord une tuile.", "The home screen is full: remove a tile first."),
+            "many": (f"Lequel ? {', '.join(names)}.", f"Which one? {', '.join(names)}."),
+        }[result]
+        self.tiled = None  # shown again at once
+        self.say(said[0] if fr else said[1], follow=result == "many")
 
     brightness = 80  # percent
 
@@ -1376,7 +1419,7 @@ class Hub:
 
     # ---- a touch board's other screens: clock, sessions, settings
     def greeted(self):
-        self.shown, self.timed = None, 0.0
+        self.shown, self.timed, self.tiled = None, 0.0, None
         self.send_settings()
         threading.Thread(target=self.sync_card, daemon=True).start()
 
@@ -1435,13 +1478,36 @@ class Hub:
         if msg != self.shown:
             self.board.send("O", msg.encode()[:4000])
             self.shown = msg
+        if self.house:
+            lang = getattr(self.voice, "lang", "en")
+            fit = lambda s, most: screen_text(on_screen(" ".join(str(s).split()), lang))[:most]
+            tiled = "\n".join([self.house.weather(lang), *("\t".join(t) for t in self.house.tiles(fit))])
+            if tiled != self.tiled:
+                self.board.send("T", tiled.encode()[:2000])
+                self.tiled = tiled
+                self.listed_house = self.house.catalog()
+                chosen = {s["entity_id"] for s in self.house.picked()}
+                kinds = lambda d: "t" if d in house.TOGGLES else "b" if d in house.PRESSES else "s"
+                rows = [f"{int(s['entity_id'] in chosen)}\t{kinds(s['entity_id'].split('.')[0])}\t"
+                        f"{fit(s['attributes'].get('friendly_name', s['entity_id']), 25)}" for s in self.listed_house]
+                self.board.send("M", "\n".join(rows).encode()[:6000])
 
     def screen_command(self, text):
         what, _, value = text.partition(" ")
         if not value.isdigit():
             return
         n = int(value)
-        if what == "volume":
+        if what == "tile" and self.house:
+            try:
+                self.house.press(n)
+            except (OSError, ValueError) as e:
+                print("tile:", type(e).__name__, e, flush=True)
+            self.tiled = None  # shown again as the house has it
+        elif what == "pick" and self.house:
+            if not self.house.pick(n, self.listed_house):
+                self.show_for(3, "card_info", "Full" if self.voice.lang != "fr" else "Plein", "6 tiles at most" if self.voice.lang != "fr" else "6 tuiles au plus")
+            self.tiled = None
+        elif what == "volume":
             self.volume = max(10, min(100, n)) / 100
             self.save_settings()
         elif what == "bright":

@@ -124,6 +124,10 @@ Swipe sideways between the face, a clock, your sessions and the settings. Hold t
 * **Clock:** comes up after a quiet minute (change it in Settings: 1, 5, 15 or never), dim red at night.
 * **Sessions:** what each Claude Code session is doing, with its agents underneath. Swipe up or down to scroll; tap one
   to hear its last answer (needs questions about your sessions turned on, see Privacy).
+* **Home:** tiles for your Home Assistant lights, switches, scenes and sensors; a tap switches one. **Choose** lists
+  everything Home Assistant offers, with a tick on each tile (six at most). By voice: "add the kitchen light to the home
+  screen", "remove the fridge from the home screen". The choice is kept in `tiles.json`. The clock can show the weather:
+  off by default, `RAOUL_WEATHER=1` turns it on and tells open-meteo.com the home's position, rounded to about 10 km.
 * **Settings:** volume, brightness, turn the picture round, screen off, and power off (hold it; a touch or BOOT wakes
   an FNK0104B).
 

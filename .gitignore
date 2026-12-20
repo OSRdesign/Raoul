@@ -36,3 +36,4 @@ __pycache__/
 hub/voices/
 bin/
 backup*/
+tiles.json

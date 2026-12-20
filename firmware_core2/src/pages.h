@@ -8,7 +8,7 @@
 
 static void uiSend(const char *text);  // to the hub (main.cpp)
 
-enum Page { PAGE_FACE, PAGE_CLOCK, PAGE_SESSIONS, PAGE_SETTINGS, PAGES };
+enum Page { PAGE_FACE, PAGE_CLOCK, PAGE_SESSIONS, PAGE_HOME, PAGE_SETTINGS, PAGES };
 enum Gesture : uint8_t { G_TAP, G_LONG, G_LEFT, G_RIGHT, G_UP, G_DOWN };
 struct Touched { uint8_t kind; int16_t x, y; };
 
@@ -66,6 +66,44 @@ static void uiOverview(char *msg) {
   if (scrolled >= rowCount) scrolled = 0;
 }
 
+// "weather", then one line per tile of the house: "kind\tname\tstate" (t: switch, b: button, s: sensor)
+struct Tile { char kind, name[24], state[16]; };
+static const int MAX_TILES = 6;
+static Tile tiles[MAX_TILES];
+static int tileCount = 0;
+static char weather[40] = "";
+
+static void uiHome(char *msg) {
+  char *p = msg;
+  strlcpy(weather, field(p, '\n'), sizeof(weather));
+  for (tileCount = 0; *p && tileCount < MAX_TILES; tileCount++) {
+    char *line = field(p, '\n');
+    Tile &t = tiles[tileCount];
+    t.kind = *field(line, '\t');
+    strlcpy(t.name, field(line, '\t'), sizeof(t.name));
+    strlcpy(t.state, line, sizeof(t.state));
+  }
+}
+
+// every entity the house offers, with a tick on those that are tiles: "on\tkind\tname" (the Choose screen)
+struct Pick { bool on; char kind, name[26]; };
+static const int MAX_PICKS = 60, PICK_ROWS = 6;
+static Pick picks[MAX_PICKS];
+static int pickCount = 0, pickAt = 0;
+static bool picking = false;
+
+static void uiCatalog(char *msg) {
+  char *p = msg;
+  for (pickCount = 0; *p && pickCount < MAX_PICKS; pickCount++) {
+    char *line = field(p, '\n');
+    Pick &k = picks[pickCount];
+    k.on = *field(line, '\t') == '1';
+    k.kind = *field(line, '\t');
+    strlcpy(k.name, line, sizeof(k.name));
+  }
+  if (pickAt >= pickCount) pickAt = 0;
+}
+
 // ---- what is kept on the board
 static Preferences uiStore;
 static bool uiFlip = false;
@@ -73,9 +111,13 @@ static int clockMin = 1;  // minutes of quiet before the clock; 0: never
 
 // ---- widgets
 static lv_obj_t *pageBox[PAGES], *clockText, *dateText, *miniMascot, *cardRow, *workDot, *workText, *timerText;
-static lv_obj_t *emptyText, *countText, *volFill, *volKnob, *briFill, *briKnob, *idleText, *wifiBar[4], *wifiUsb, *statusBox;
+static lv_obj_t *weatherText, *homeTitle, *chooseBtn, *doneBtn, *homeEmpty, *emptyText, *countText, *volFill, *volKnob, *briFill, *briKnob, *idleText, *wifiBar[4], *wifiUsb, *statusBox;
 struct RowView { lv_obj_t *box, *dot, *name, *act, *time; int index; };
 static RowView rowView[SHOWN_ROWS];
+struct TileView { lv_obj_t *box, *dot, *name, *state; };
+static TileView tileView[MAX_TILES];
+struct PickView { lv_obj_t *box, *tick, *name; };
+static PickView pickView[PICK_ROWS];
 
 static lv_obj_t *panel(lv_obj_t *parent, int x, int y, int w, int h, uint32_t color, int radius = 8) {
   lv_obj_t *o = lv_obj_create(parent);
@@ -109,7 +151,7 @@ static void say(lv_obj_t *l, const char *text) {
 static void show(lv_obj_t *o, bool yes) { yes ? lv_obj_clear_flag(o, LV_OBJ_FLAG_HIDDEN) : lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN); }
 
 // the words of the settings screen, set again when the language changes
-static struct { lv_obj_t *label; const char *en, *fr; } said[10];
+static struct { lv_obj_t *label; const char *en, *fr; } said[12];
 static int saidCount = 0;
 
 static void both(lv_obj_t *label, const char *en, const char *fr) { said[saidCount++] = {label, en, fr}; }
@@ -161,6 +203,7 @@ static void pagesBegin() {
   lv_obj_t *p = pageBox[PAGE_CLOCK];
   clockText = words(p, &fontDigits, 0xEBEEF5, 0, 42, SCREEN_W, "--:--", LV_TEXT_ALIGN_CENTER);
   dateText = words(p, &font16, 0x8C94A5, 0, 128, SCREEN_W, "", LV_TEXT_ALIGN_CENTER);
+  weatherText = words(p, &font16, 0x8C94A5, 0, 148, SCREEN_W, "", LV_TEXT_ALIGN_CENTER);
   miniMascot = lv_img_create(p);
   cardRow = panel(p, 92, 174, 216, 46, 0x181C24);
   workDot = panel(cardRow, 12, 12, 10, 10, 0xDE7C5A, 5);
@@ -177,6 +220,31 @@ static void pagesBegin() {
     v.name = words(v.box, &font16, 0xEBEEF5, 24, 1, 200, "");
     v.act = words(v.box, &font14, 0x8C94A5, 24, 19, 270, "");
     v.time = words(v.box, &font14, 0x8C94A5, 232, 3, 64, "", LV_TEXT_ALIGN_RIGHT);
+    show(v.box, false);
+  }
+
+  p = pageBox[PAGE_HOME];
+  homeTitle = words(p, &font16, 0xEBEEF5, 10, 6, 130, "");
+  chooseBtn = panel(p, 144, 3, 84, 22, 0x2D3442, 6);
+  both(words(chooseBtn, &font14, 0xEBEEF5, 0, 2, 84, "", LV_TEXT_ALIGN_CENTER), "Choose", "Choisir");
+  doneBtn = panel(p, 144, 3, 84, 22, 0xDE7C5A, 6);
+  both(words(doneBtn, &font14, 0x07090D, 0, 2, 84, "", LV_TEXT_ALIGN_CENTER), "Done", "Terminé");
+  show(doneBtn, false);
+  for (auto &v : pickView) {
+    v.box = panel(p, 8, 0, 304, 29, 0x181C24, 6);
+    v.tick = panel(v.box, 9, 6, 16, 16, 0x2D3442, 4);
+    v.name = words(v.box, &font16, 0xEBEEF5, 36, 4, 260, "");
+    show(v.box, false);
+  }
+  homeEmpty = words(p, &font14, 0x8C94A5, 20, 100, SCREEN_W - 40, "", LV_TEXT_ALIGN_CENTER);
+  lv_label_set_long_mode(homeEmpty, LV_LABEL_LONG_WRAP);
+  lv_obj_set_height(homeEmpty, 60);
+  for (int i = 0; i < MAX_TILES; i++) {
+    TileView &v = tileView[i];
+    v.box = panel(p, 8 + i % 2 * 156, 28 + i / 2 * 62, 148, 56, 0x181C24);
+    v.dot = panel(v.box, 10, 12, 8, 8, 0x464C5A, 4);
+    v.name = words(v.box, &font16, 0xEBEEF5, 26, 6, 114, "");
+    v.state = words(v.box, &font14, 0x8C94A5, 10, 32, 130, "");
     show(v.box, false);
   }
 
@@ -200,6 +268,7 @@ static void pagesBegin() {
 
 static void uiTurnTo(int page) {
   uiPage = page;
+  picking = false;
   for (int i = 1; i < PAGES; i++) show(pageBox[i], i == page);
 }
 
@@ -225,6 +294,30 @@ static bool uiNight() {
 
 static void tapped(const Touched &t) {
   if (uiPage == PAGE_CLOCK) return uiTurnTo(PAGE_FACE);
+  if (uiPage == PAGE_HOME && t.y < 28) {  // the button in the title row: Choose, then Done
+    if (t.x >= 140 && t.x < 232) picking = !picking, pickAt = 0;
+    return;
+  }
+  if (uiPage == PAGE_HOME && picking) {
+    int i = pickAt + (t.y - 30) / 32;
+    if (t.y < 30 || i >= pickCount || i >= pickAt + PICK_ROWS) return;
+    picks[i].on = !picks[i].on;  // until the house says
+    char out[16];
+    snprintf(out, sizeof(out), "pick %d", i);
+    return uiSend(out);
+  }
+  if (uiPage == PAGE_HOME) {
+    for (int i = 0; i < tileCount; i++) {
+      TileView &v = tileView[i];
+      if (t.x < lv_obj_get_x(v.box) || t.x >= lv_obj_get_x(v.box) + 148 || t.y < lv_obj_get_y(v.box) || t.y >= lv_obj_get_y(v.box) + 56) continue;
+      if (tiles[i].kind == 's') return;
+      if (tiles[i].kind == 't') strcpy(tiles[i].state, strcmp(tiles[i].state, "on") ? "on" : "off");  // until the house says
+      char out[16];
+      snprintf(out, sizeof(out), "tile %d", i);
+      return uiSend(out);
+    }
+    return;
+  }
   if (uiPage == PAGE_SESSIONS) {
     for (auto &v : rowView)
       if (!lv_obj_has_flag(v.box, LV_OBJ_FLAG_HIDDEN) && t.y >= lv_obj_get_y(v.box) &&
@@ -283,7 +376,10 @@ static void gestures() {
   Touched t;
   while (xQueueReceive(touchQueue, &t, 0)) {
     uiWake();
-    if (t.kind == G_LEFT) uiTurnTo((uiPage + 1) % PAGES);
+    if (picking && t.kind == G_UP) pickAt = min(pickAt + 4, max(pickCount - PICK_ROWS, 0));
+    else if (picking && t.kind == G_DOWN) pickAt = max(pickAt - 4, 0);
+    else if (picking && (t.kind == G_LEFT || t.kind == G_RIGHT)) {}  // Done leaves, not a swipe
+    else if (t.kind == G_LEFT) uiTurnTo((uiPage + 1) % PAGES);
     else if (t.kind == G_RIGHT) uiTurnTo((uiPage + PAGES - 1) % PAGES);
     else if (t.kind == G_UP && uiPage == PAGE_SESSIONS && scrolled < rowCount - 1) scrolled++;
     else if (t.kind == G_DOWN && uiPage == PAGE_SESSIONS && scrolled > 0) scrolled--;
@@ -320,6 +416,7 @@ static void drawClock() {
   say(clockText, text);
   if (now) snprintf(text, sizeof(text), "%s %d %s", DAYS[uiFrench][tm.tm_wday], tm.tm_mday, MONTHS[uiFrench][tm.tm_mon]);
   say(dateText, now ? text : "");
+  say(weatherText, weather);
   bool night = uiNight();
   lv_obj_set_style_text_color(clockText, lv_color_hex(night ? 0x96463C : 0xEBEEF5), 0);
   int working = 0, open = 0;
@@ -371,6 +468,39 @@ static void drawSessions() {
   say(emptyText, rowCount ? "" : uiFrench ? "Aucune session au travail" : "No session at work");
 }
 
+static void drawHome() {
+  char title[24];
+  snprintf(title, sizeof(title), picking ? (uiFrench ? "Tuiles %d/%d" : "Tiles %d/%d") : (uiFrench ? "Maison" : "Home"), tileCount, MAX_TILES);
+  say(homeTitle, title);
+  show(chooseBtn, !picking);
+  show(doneBtn, picking);
+  for (int i = 0; i < PICK_ROWS; i++) {
+    PickView &v = pickView[i];
+    int at = pickAt + i;
+    show(v.box, picking && at < pickCount);
+    if (!picking || at >= pickCount) continue;
+    lv_obj_set_y(v.box, 30 + i * 32);
+    lv_obj_set_style_bg_color(v.tick, lv_color_hex(picks[at].on ? 0xDE7C5A : 0x2D3442), 0);
+    say(v.name, picks[at].name);
+  }
+  if (picking) {
+    for (auto &v : tileView) show(v.box, false);
+    return say(homeEmpty, pickCount ? "" : uiFrench ? "Rien à choisir." : "Nothing to choose from.");
+  }
+  for (int i = 0; i < MAX_TILES; i++) {
+    TileView &v = tileView[i];
+    show(v.box, i < tileCount);
+    if (i >= tileCount) continue;
+    const Tile &t = tiles[i];
+    bool on = t.kind == 't' && !strcmp(t.state, "on");
+    lv_obj_set_style_bg_color(v.box, lv_color_hex(on ? 0x3A2A1E : 0x181C24), 0);
+    lv_obj_set_style_bg_color(v.dot, lv_color_hex(on ? 0xDE7C5A : t.kind == 's' ? 0x5AA9FF : 0x464C5A), 0);
+    say(v.name, t.name);
+    say(v.state, t.kind == 'b' ? (uiFrench ? "toucher" : "tap") : t.kind == 't' ? (on ? (uiFrench ? "allumé" : "on") : (uiFrench ? "éteint" : "off")) : t.state);
+  }
+  say(homeEmpty, tileCount ? "" : uiFrench ? "Rien à montrer : Home Assistant n'est pas relié à ce Raoul." : "Nothing to show: Home Assistant is not linked to this Raoul.");
+}
+
 static void drawStatus(bool hidden) {
   show(statusBox, !hidden);
   bool joined = WiFi.status() == WL_CONNECTED;
@@ -398,7 +528,10 @@ static void pagesTick(bool hidden) {
   drawStatus(hidden || (uiPage == PAGE_CLOCK && uiNight()));
   if (uiPage == PAGE_CLOCK) drawClock();
   else if (uiPage == PAGE_SESSIONS) drawSessions();
-  else if (uiPage == PAGE_SETTINGS) {
+  else if (uiPage == PAGE_HOME) {
+    for (int i = 0; i < saidCount; i++) say(said[i].label, uiFrench ? said[i].fr : said[i].en);
+    drawHome();
+  } else if (uiPage == PAGE_SETTINGS) {
     for (int i = 0; i < saidCount; i++) say(said[i].label, uiFrench ? said[i].fr : said[i].en);
     clockEvery();
     levels(volFill, volKnob, uiVolume);

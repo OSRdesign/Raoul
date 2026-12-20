@@ -784,6 +784,49 @@ tb.screen_command("bright 3")
 check("the sliders set volume and brightness", tb.volume == 0.6 and tb.brightness == 10)
 tb.screen_command("volume loud")
 check("nonsense from the screen is ignored", tb.volume == 0.6)
+# the house on a touch board: tiles from Home Assistant, a tap that presses one, the weather in words
+import house
+calls = []
+home = house.House(path=pathlib.Path("nowhere.json"), tiles=pathlib.Path("no-tiles.json"))
+home._call = lambda path, body=None: calls.append((path, body)) if "services" in path else (home.states if path.endswith("states") else None)
+home.states = [
+    {"entity_id": "switch.plug", "state": "on", "attributes": {"friendly_name": "Plug"}},
+    {"entity_id": "light.lamp", "state": "off", "attributes": {"friendly_name": "Lamp"}},
+    {"entity_id": "light.gone", "state": "unavailable", "attributes": {"friendly_name": "Gone"}},
+    {"entity_id": "scene.movie", "state": "unknown", "attributes": {"friendly_name": "Movie"}},
+    {"entity_id": "sensor.kitchen", "state": "19.0", "attributes": {"friendly_name": "Kitchen", "device_class": "temperature",
+                                                                    "unit_of_measurement": "\u00b0C"}}]
+shown = home.tiles(lambda s, n: str(s)[:n])
+check("the house shows lights first, then switches and temperatures",
+      [t[:2] for t in shown] == [("t", "Lamp"), ("t", "Plug"), ("s", "Kitchen")] and shown[2][2] == "19.0\u00b0C")
+home.press(0)
+check("a tapped tile toggles that light", calls[-1] == ("/api/services/homeassistant/toggle", {"entity_id": "light.lamp"}))
+home.press(2)
+check("a sensor is only read, never pressed", len(calls) == 1)
+home.sky = (7, 61)
+check("the weather is said in the screen's language", home.weather("en") == "7\u00b0C  Rain" and home.weather("fr") == "7\u00b0C  Pluie")
+saved = pathlib.Path(tempfile.mkdtemp()) / "tiles.json"
+home.wanted = saved
+check("the first tile phrase is understood", H.tile_command("Add the kitchen to the home screen") == ("add", "the kitchen"))
+check("a phrase in French is understood", H.tile_command("retire Plug de l'\u00e9cran maison") == ("remove", "plug"))
+check("a plain house command is left alone", H.tile_command("turn on the kitchen light") is None and H.tile_command("mets la lumi\u00e8re") is None)
+check("a tile is added by its name", home.edit(True, "movie") == ("done", ["Movie"]) and json.loads(saved.read_text())[-1] == "scene.movie")
+check("a tile is not added twice", home.edit(True, "movie")[0] == "already")
+check("an unknown name is told", home.edit(True, "garage door")[0] == "none")
+check("a tile is taken off by its name", home.edit(False, "plug") == ("done", ["Plug"]) and "switch.plug" not in json.loads(saved.read_text()))
+check("a tile that is not there is told", home.edit(False, "plug")[0] == "absent")
+listed = home.catalog()
+check("the Choose screen lists lights, switches, scenes and temperatures",
+      [x["entity_id"] for x in listed] == ["light.lamp", "switch.plug", "scene.movie", "sensor.kitchen"])
+saved.write_text(json.dumps(["light.lamp"]))
+check("a tick adds a tile", home.pick(1, listed) and json.loads(saved.read_text()) == ["light.lamp", "switch.plug"])
+home.pick(1, listed)
+check("a tick again takes it off", json.loads(saved.read_text()) == ["light.lamp"])
+home.states += [{"entity_id": f"light.x{i}", "state": "on", "attributes": {}} for i in range(3)]
+saved.write_text(json.dumps(["light.lamp", "switch.plug", "scene.movie", "sensor.kitchen", "light.x0", "light.x1"]))
+more = home.catalog()
+check("a seventh tile is refused", home.pick([x["entity_id"] for x in more].index("light.x2"), more) is False
+      and len(json.loads(saved.read_text())) == 6)
 print("FAILED:" if failures else "all passed", failures or "")
 hub.quit.set()
 sys.exit(1 if failures else 0)
