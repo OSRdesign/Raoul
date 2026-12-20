@@ -10,9 +10,10 @@ watch what it is doing and approve a command from across the desk.
 
 ![Raoul on a LAFVIN ESP32-S3 board and on an M5Stack Core2](docs/img/hero.png)
 
-> **Early release.** The 0.6.0 firmware was tried on a Core2 flashed by cable, keeping its Wi-Fi settings. The new LAFVIN image
-> has not been run on a board yet. The downloadable images themselves, a first installation on the Core2 and a fresh server
-> installation (with Wi-Fi and Home Assistant) have not been tested from scratch. Reports are welcome.
+> **Early release.** The 0.6.0 firmware was tried on a Core2 and a LAFVIN board, each flashed by cable with its saved
+> settings kept. The new LAFVIN image was checked over USB; its Wi-Fi has not been tested. A full erase and flash from
+> the downloadable images, a first installation on the Core2 and a fresh server installation (with Wi-Fi and Home
+> Assistant) have not been tested from scratch. Reports are welcome.
 
 ## What he does
 
