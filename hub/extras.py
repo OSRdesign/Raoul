@@ -151,7 +151,7 @@ def watch(hub):
             # the second Raoul only speaks up about the house when the first one is away
             if alerts and time.time() - checked > 60 and hub.board.connected.is_set():
                 checked = time.time()
-                if not (CORE2 and first_raoul_is_there()):
+                if not (CORE2 and os.environ.get("RAOUL_PORT", "8765") != "8765" and first_raoul_is_there()):
                     for rule, raw in alerts.check():
                         hub.announce(rule["say"].format(value=raw.replace(".", ",")),
                                      (rule.get("icon", "info"), raw + rule.get("unit", ""), rule.get("label", rule["sensor"])))

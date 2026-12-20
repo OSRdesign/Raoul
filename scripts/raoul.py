@@ -1,10 +1,10 @@
 """Everything /raoul:setup does, one step per command. Standard library only until "install" has run.
 
     check                           what is here: Python, boards on USB, what is already installed (JSON)
-    install [--lang en]             the hub into ~/.raoul/hub: files, Python packages, voices, speech model
+    install [--lang en] [--board core2]   the hub into ~/.raoul/hub: files, Python packages, voices, speech model
     flash lafvin|core2 PORT         put the ready-made firmware on a board  (--backup: keep the old one first)
     allow [--remove]                let Raoul's say/show/listen/ask run without a prompt
-    server HOST [--core2] [--parakeet] [--lang en]    install the always-on part on HOST over ssh
+    server HOST [--board core2 | --core2] [--parakeet] [--lang en]    install the always-on part on HOST over ssh
     remove                          take out the permission rules and, with --files, ~/.raoul
 """
 import io
@@ -79,6 +79,14 @@ def check(args):
         "boards_on_usb": ports()}, indent=2))
 
 
+def put(name, value):
+    """Change that line of raoul.env only: the rest of the file is the user's."""
+    env = HUB / "raoul.env"
+    lines = env.read_text(encoding="utf-8-sig").splitlines() if env.exists() else []
+    lines = [x for x in lines if not x.startswith(name + "=")] + ([f"{name}={value}"] if value else [])
+    env.write_text("".join(x + "\n" for x in lines), encoding="utf-8", newline="\n")
+
+
 def install(args):
     python = python312()
     if not python:
@@ -89,11 +97,11 @@ def install(args):
         if f.is_file() and (f.suffix in (".py", ".cmd") or f.name in ("requirements.txt", "alerts.example.json")):
             shutil.copy(f, HUB / f.name)
     shutil.copytree(ROOT / "hub" / "characters", HUB / "characters", dirs_exist_ok=True)
-    if "--lang" in args:  # change that line only: the rest of the file is the user's
-        env = HUB / "raoul.env"
-        lines = env.read_text(encoding="utf-8-sig").splitlines() if env.exists() else []
-        lines = [x for x in lines if not x.startswith("RAOUL_LANG=")] + [f"RAOUL_LANG={args[args.index('--lang') + 1]}"]
-        env.write_text("".join(x + "\n" for x in lines), encoding="utf-8", newline="\n")
+    if "--lang" in args:
+        put("RAOUL_LANG", args[args.index("--lang") + 1])
+    if "--board" in args:  # the main board; the LAFVIN needs no line
+        board = args[args.index("--board") + 1]
+        put("RAOUL_BOARD", board if board == "core2" else None)
     print("[2/4] Python packages (a few minutes the first time)")
     if not PYTHON.exists():
         run(*python, "-m", "venv", HUB / ".venv")
@@ -153,6 +161,8 @@ def server(args):
     flags = [a for a in options if a in ("--core2", "--parakeet")]
     if "--lang" in options:
         flags.append("--lang=" + options[options.index("--lang") + 1])
+    if "--board" in options:
+        flags.append("--board=" + options[options.index("--board") + 1])
     pack = io.BytesIO()
     with tarfile.open(fileobj=pack, mode="w:gz") as tar:
         for folder in ("hub", "deploy"):

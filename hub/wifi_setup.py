@@ -41,8 +41,9 @@ def hello(board, timeout=3):
 
 
 def main():
-    # only a hub on this PC holds the S3's cable: a Core2, or a hub on a server, is left alone
-    was_running = os.environ.get("RAOUL_BOARD") != "core2" and not hubctl.REMOTE and hubctl.running()
+    # a hub on this PC that serves this same board holds its cable; any other is left alone
+    same = (os.environ.get("RAOUL_BOARD") == "core2") == (hubctl.settings().get("RAOUL_BOARD") == "core2")
+    was_running = same and not hubctl.REMOTE and hubctl.running()
     try:
         setup(was_running)
     finally:  # leave Raoul as he was, on whichever link works

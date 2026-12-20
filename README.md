@@ -32,7 +32,7 @@ screen and some labels are redrawn.</sub>
 
 | You need | |
 |---|---|
-| Board | LAFVIN ESP32-S3 1.69" (camera, speaker) and/or M5Stack Core2 (touch) |
+| Board | **M5Stack Core2** (recommended: touch screen), or LAFVIN ESP32-S3 1.69" (adds a camera), or both |
 | Computer | Windows PC with Claude Code, [Git](https://git-scm.com/download/win) (on PATH) and Python 3 |
 | Optional | a Linux machine reachable by ssh, for the always-on features |
 
@@ -111,14 +111,14 @@ He listens in **French** by default; "speak English" and "parle francais" switch
 | three | next session |
 | hold | talk without saying "Raoul" (hold also means "no" to a permission request) |
 
-The button is BOOT on the first board; on the Core2, the screen, or the side power button for presses (a long hold
-switches it off).
+The button is the screen on the Core2, or its side power button for presses (a long hold on that one switches it
+off). On the LAFVIN board it is BOOT.
 
 ## Approving from the board
 Off until you run `/raoul:setup approve`. A session asking permission then shows the command:
 
-* first board: two short lines at most; double-press = yes, hold = no, one press = use the keyboard;
-* Core2: **Refuser / Autoriser** buttons; Bash, PowerShell, Read and WebFetch only, when every character fits (38 x 6).
+* Core2: **Refuser / Autoriser** buttons; Bash, PowerShell, Read and WebFetch only, when every character fits (38 x 6);
+* LAFVIN: two short lines at most; double-press = yes, hold = no, one press = use the keyboard.
 
 Nothing is offered unless it can be read in full; edits and writes stay on the keyboard. No answer in 20 s: keyboard.
 **Anyone who can reach the board can approve.** "Raoul, desactive les validations" turns it off; only
