@@ -216,7 +216,7 @@ static void uiLight() {
   int level = 40 + uiBright * 215 / 100;
   bool rest = !strcmp(look->state, "sleep") || !strcmp(look->state, "muted");
   if (rest) level = max(40, level / 4);
-  if (uiPage == PAGE_CLOCK && uiNight()) level = 20;
+  if (uiNightClock()) level = 20;
   if (uiDark) level = 0;
   I2cGuard g;  // not recursive: call uiLight() without the lock held
   M5.Display.setBrightness(level);
@@ -551,7 +551,7 @@ static void uiTick() {
   }
   uiBattery();
   bool photo = !strcmp(look->state, "photo");
-  show(batteryText, !uiAsking && !photo && !(uiPage == PAGE_CLOCK && uiNight()));
+  show(batteryText, !uiAsking && !photo && !uiNightClock());
   pagesTick(uiAsking || photo);
   if (uiPage == PAGE_CLOCK) {  // the mascot keeps him company, small
     static int small = -1;
@@ -559,5 +559,8 @@ static void uiTick() {
     lv_obj_set_pos(miniMascot, 46 - frames[0].header.w / 2, 196 - frames[0].header.h / 2);
     if (small != shownFrame) small = shownFrame, lv_img_set_src(miniMascot, &frames[shownFrame < 0 ? 0 : shownFrame]);
   }
+#ifdef RAOUL_FNK
+  if (uiPage == PAGE_LAUNCH) launchMascot();
+#endif
   lv_timer_handler();
 }

@@ -58,7 +58,7 @@ static void sendFrame(char type, const uint8_t *data, uint32_t len, int to = 0) 
   xSemaphoreGive(txLock);
 }
 
-// what the user asks for on the screens: "volume 60", "bright 80", "hear 2"
+// what the user asks for on the screens: "volume 60", "bright 80", "hear 2", "talk" (the mic on the home)
 static void uiSend(const char *text) { sendFrame('E', (const uint8_t *)text, strlen(text)); }
 
 static int loudness(const int16_t *pcm, int n) {  // 0..7, roughly logarithmic
@@ -77,6 +77,8 @@ static void pollButton() {
   if (millis() - last < 20) return;
   last = millis();
   static int x = 0, y = 0;  // where the finger is, or last was
+  static int fx = -1, fy = -1;  // where it first came down, before the debounce: a swipe from an edge is told by it
+  static bool touching = false;
   int now;
   bool side;
   {
@@ -90,6 +92,8 @@ static void pollButton() {
       y = t.y;
     }
   }
+  if (now && !touching && !down) fx = x, fy = y;
+  touching = now;
   uiFinger = now;
   if (uiAsking) {  // the glass answers the question instead of being the button
     static uint32_t id = 0;
@@ -151,7 +155,7 @@ static void pollButton() {
       sendFrame('B', &b, 1);
     } else if (moved) {
       int dx = x - x0, dy = y - y0;
-      uiGesture(abs(dx) > abs(dy) ? (dx < 0 ? G_LEFT : G_RIGHT) : (dy < 0 ? G_UP : G_DOWN), x, y);
+      uiGesture(abs(dx) > abs(dy) ? (dx < 0 ? G_LEFT : G_RIGHT) : (dy < 0 ? G_UP : G_DOWN), x, y, fx, fy);
     } else if (!held) {
       if (uiPage == PAGE_FACE) {  // a click: cancel, or half of the double-click that mutes
         uint8_t b = 1;
@@ -164,7 +168,11 @@ static void pollButton() {
   }
   if (down && !talking) {
     moved |= abs(x - x0) > 30 || abs(y - y0) > 30;
-    if (!moved && uiTalkPage() && millis() - since > 220) {
+    bool talk = uiTalkPage();
+#ifdef RAOUL_FNK
+    talk = talk && !uiEdge(fx, fy);  // a finger that comes down at an edge is a swipe on its way, not the button
+#endif
+    if (!moved && talk && millis() - since > 220) {
       talking = true;
       uint8_t b = 1;
       sendFrame('B', &b, 1);
