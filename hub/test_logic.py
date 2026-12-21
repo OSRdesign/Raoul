@@ -785,6 +785,26 @@ tb.screen_command("bright 3")
 check("the sliders set volume and brightness", tb.volume == 0.6 and tb.brightness == 10)
 tb.screen_command("volume loud")
 check("nonsense from the screen is ignored", tb.volume == 0.6)
+# the mic button on the screen: as if the wake word were said alone
+mic = FakeBoard()
+tk = Hub(mic, voice)
+tk.save_settings = lambda: None
+tk.muted, tk.ask, tk.choice = True, None, None
+heard_before = len(voice.said)
+tk.screen_command("talk")
+time.sleep(0.8)
+check("muted, the mic button says nothing and opens nothing", len(voice.said) == heard_before
+      and tk.follow_until == 0 and mic.faces()[-1] == "muted:Mic off")
+tk.muted = False
+tk.note_until = time.time() + 25
+stops_before = tk.stops
+tk.screen_command("talk")
+time.sleep(0.2)
+check("the mic button cuts him short and drops a pending note", tk.stops == stops_before + 1 and tk.note_until == 0)
+time.sleep(1.2)
+check("then answers like the wake word and listens without it", voice.said[-1] == "Yes?"
+      and time.time() < tk.follow_until and any(f.startswith("speak:") for f in mic.faces())
+      and mic.faces()[-1].startswith("turn:"))
 # the house on a touch board: tiles from Home Assistant, a tap that presses one, the weather in words
 import house
 calls = []

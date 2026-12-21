@@ -1554,6 +1554,8 @@ class Hub:
                 self.board.send("M", "\n".join(rows).encode()[:6000])
 
     def screen_command(self, text):
+        if text == "talk":
+            return self.talk()
         if text in ("record", "record stop"):
             return self.record_note(text == "record")
         what, _, value = text.partition(" ")
@@ -1750,6 +1752,20 @@ class Hub:
             self.override = None
             self.render()
 
+    def wake(self):
+        """The wake word said alone: he answers, then the next thing said needs no wake word."""
+        self.say("Oui ?" if self.voice.lang == "fr" else "Yes?")
+
+    def talk(self):
+        """The mic button on the screen: as if the wake word were said alone, cutting short whatever he was saying.
+        Muted, a question waiting, or a note being recorded by hand: nothing but the face they already show."""
+        if self.muted or self.ask or self.choice or self.manual is not None:
+            return self.render()
+        self.hush()
+        self.note_until = 0.0  # a new request, not the rest of a note
+        self.poke()
+        threading.Thread(target=self.wake, daemon=True).start()  # not on the board's thread: saying takes a while
+
     def listen_forever(self):
         """Cut the mic stream into utterances: by button, or by loudness plus the wake word."""
         pre, clip = deque(maxlen=20), bytearray()
@@ -1911,7 +1927,7 @@ class Hub:
         self.follow_until = 0
         if not re.search(r"\w", text):
             if need_wake:
-                self.say("Oui ?" if self.voice.lang == "fr" else "Yes?")
+                self.wake()
             return self.render()
         self.poke()
         self.override = None
