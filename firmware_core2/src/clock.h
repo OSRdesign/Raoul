@@ -30,15 +30,14 @@ static int alarmCount = 0;
 struct BoardTimer { bool used, paused, snooze; uint32_t total, end, left; char label[12]; };  // ms; end: millis() when due
 static const int MAX_TIMERS = 4, USER_TIMERS = 3;  // three started here: a snooze can always have the fourth
 static BoardTimer boardTimers[MAX_TIMERS];
-static const uint8_t TIMER_MINUTES[] = {1, 2, 3, 5, 7, 10, 12, 15, 20, 30, 45, 60};
-static const int PICKS = sizeof(TIMER_MINUTES);
+static const int TIMER_MIN = 1, TIMER_MAX = 120;  // minutes, every one of them: tap a neighbour for one, swipe sideways for five
 static const int HUB_ENTRY = 9;  // in the Timer list, the hub's timer, beside the board's slots 0..3
 static uint32_t hubDueSeen = 0, hubTotal = 0;  // the hub tells only when its timer ends: its length counts from then
 
 static struct { bool run; uint32_t t0, acc, laps[3]; int lapCount; } watch;  // the stopwatch; laps newest first
 
 // ---- what is on screen
-static int clockTab = 0, alarmAt = 0, timerAt = 0, editing = -1, timerPick = 3;  // editing: the alarm in the editor
+static int clockTab = 0, alarmAt = 0, timerAt = 0, editing = -1, timerPick = 5;  // editing: the alarm in the editor
 static bool timerPicking = false, clockBuilt = false;
 static uint32_t clockShaped = 0;
 static char missedText[16] = "";  // a ring nobody stopped, on the home's chip until the Clock app is opened
@@ -546,14 +545,14 @@ static void pickerBuild(lv_obj_t *p) {
   char b[16];
   for (int k = 0; k < 4; k++) {
     int i = timerPick + STEP[k], x = BODY_CX + DX[k];
-    if (i < 0 || i >= PICKS) continue;
+    if (i < TIMER_MIN || i > TIMER_MAX) continue;
     lv_obj_t *c = panel(p, x - 18, cy - 18, 36, 36, 0x34363F, 18);
-    snprintf(b, sizeof(b), "%u", TIMER_MINUTES[i]);
+    snprintf(b, sizeof(b), "%d", i);
     words(c, &font14, CK_DIM, 0, (36 - lv_font_get_line_height(&font14)) / 2, 36, b, LV_TEXT_ALIGN_CENTER);
     clockHit(x - 21, cy - 30, 42, 60, CA_PICK, STEP[k]);
   }
   lv_obj_t *big = panel(p, BODY_CX - 40, cy - 40, 80, 80, 0x44464F, 40);
-  snprintf(b, sizeof(b), "%u", TIMER_MINUTES[timerPick]);
+  snprintf(b, sizeof(b), "%d", timerPick);
   words(big, &font48, 0xFFFFFF, 0, 2, 80, b, LV_TEXT_ALIGN_CENTER);
   words(big, &font14, CK_DIM, 0, 54, 80, "min", LV_TEXT_ALIGN_CENTER);
   if (userTimers() < USER_TIMERS)
@@ -736,10 +735,10 @@ static void clockAct(uint8_t act, int arg) {
       editorClose();
       break;
     case CA_PICK:
-      timerPick = constrain(timerPick + arg, 0, PICKS - 1);
+      timerPick = constrain(timerPick + arg, TIMER_MIN, TIMER_MAX);
       break;
     case CA_START:
-      if (userTimers() < USER_TIMERS) timerStart(TIMER_MINUTES[timerPick] * 60000u, "", false), timerPicking = false, timerAt = 0;
+      if (userTimers() < USER_TIMERS) timerStart((uint32_t)timerPick * 60000u, "", false), timerPicking = false, timerAt = 0;
       break;
     case CA_ADD_TIMER:
       timerPicking = true;
@@ -778,6 +777,16 @@ static void clockTapped(const Touched &t) {
     drawClockApp();
     return;
   }
+}
+
+// sideways over the minutes: five at a time, left for more
+static void clockSwipe(int dir) {
+  int e[MAX_TIMERS + 1];
+  if (editing >= 0 || clockTab != 1 || !pickerShown()) return;
+  (void)e;
+  timerPick = constrain(timerPick + dir * 5, TIMER_MIN, TIMER_MAX);
+  clockBuilt = false;
+  drawClockApp();
 }
 
 static void clockScroll(int by) {  // up and down over a list longer than the screen
