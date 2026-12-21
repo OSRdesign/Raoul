@@ -10,6 +10,12 @@ watch what it is doing and approve a command from across the desk.
 
 ![Raoul on a LAFVIN ESP32-S3 board and on an M5Stack Core2](docs/img/hero.png)
 
+> **This is the `extra` branch: Raoul as a smart-home screen.** On top of Raoul basic (`main`), the touch boards get a
+> clock, a list of your sessions and agents, Home Assistant tiles, weather with a forecast screen, and settings; the
+> FNK0104B also uses its SD card. It is experimental: tried on one FNK0104B over Wi-Fi with one Home Assistant. The
+> Core2 builds but has not run these screens, and a clean install from this branch has not been tested. There are no
+> downloadable images here (the web flasher serves `main`): build with PlatformIO (`pio run -e fnk0104`).
+
 > **Early release.** The 0.6.0 firmware was tried on a Core2 and a LAFVIN board, each flashed by cable with its saved
 > settings kept. The new LAFVIN image was checked over USB; its Wi-Fi has not been tested. A full erase and flash from
 > the downloadable images, a first installation on the Core2 and a fresh server installation (with Wi-Fi and Home
