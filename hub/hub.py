@@ -28,6 +28,9 @@ import wifilink
 HERE = pathlib.Path(__file__).parent
 PORT_HTTP = int(os.environ.get("RAOUL_PORT", "8765"))  # a second Raoul takes another
 RATE = 16000
+PAUSE = float(os.environ.get("RAOUL_PAUSE", "1.2"))  # seconds of silence that end what you say; thinking is allowed
+NOTE_PAUSE = 2.5  # for a note, dictated after "take a note"
+UNFINISHED = re.compile(r"(?:[,:;\-\u2026]|\.\.\.|\b(?:and|or|but|to|the|a|an|of|for|with|that|because|so|then|my|about|et|ou|mais|de|du|des|le|la|les|un|une|pour|que|qui|avec|parce|donc|puis|mon|ma|mes|sur|dans|\u00e0)) *$", re.I)
 TOKEN_FILE = HERE / "token"
 SETTINGS = HERE / ("settings-core2.json" if os.environ.get("RAOUL_BOARD") == "core2" else "settings.json")
 NOTES_FILE = pathlib.Path(os.environ.get("RAOUL_NOTES", str(HERE / "notes.json")))  # optional: [{"text": ..}] read aloud on request
@@ -1806,6 +1809,8 @@ class Hub:
                     loud = loud + 1 if voiced else 0
                     if loud >= 5:
                         recording, clip, quiet = True, bytearray(b"".join(pre)), 0
+                        if self.note_until:
+                            self.note_until = time.time() + 70  # a note being dictated does not expire while you speak
                         if time.time() < self.follow_until:
                             self.follow_until = time.time() + 30  # do not expire while you speak
                             self.face("listen", "Raoul", "Listening")
@@ -1817,7 +1822,14 @@ class Hub:
                         early = None
                     elif quiet == 10:  # 0.2 s of silence: you may be done
                         early = worker.submit(self.voice.transcribe, bytes(clip))
-                    if quiet >= 30 or len(clip) > 20 * 2 * RATE:  # 0.6 s of silence
+                    dictating = time.time() < self.note_until  # a note is being dictated: longer pauses, longer clips
+                    wait = NOTE_PAUSE if dictating else PAUSE
+                    if not dictating and early and early.done() and not early.cancelled():
+                        try:  # a sentence that stops on "and" or a comma is not finished: wait a second more
+                            wait += 1.0 if UNFINISHED.search(early.result().strip()) else 0
+                        except Exception:
+                            pass
+                    if quiet >= wait * 50 or len(clip) > (60 if dictating else 20) * 2 * RATE:
                         recording, loud = False, 0
                         said.put((bytes(clip), not time.time() < self.follow_until, early, self.stops))
                         self.follow_until = 0  # not left open while this waits to be written down
