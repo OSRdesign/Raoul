@@ -1645,14 +1645,28 @@ class Hub:
         self.manual = bytearray()
 
     def recorded(self, pcm):
-        """Off the thread that listens: write the recording down and keep it."""
+        """Off the thread that listens. The sound is kept at once, with "transcribing" for its words; the words are
+        written down afterwards (a long note takes a while) and replace that."""
         self.board.send("n", b"rec done")
         if len(pcm) < RATE:  # under half a second
             return
+        fr = self.voice.lang == "fr"
+        nid = self.store_note("Transcription…" if fr else "Transcribing…", pcm)
+        if nid is None:
+            return
         words = " ".join(self.voice.transcribe(pcm).split())
-        if not re.search(r"\w", words):
-            return self.show_for(3, "card_info", "Rien compris" if self.voice.lang == "fr" else "Nothing heard", "")
-        self.store_note(words, pcm)
+        self.set_words(nid, words if re.search(r"\w", words) else "(sans texte)" if fr else "(no words)")
+
+    def set_words(self, nid, words):
+        if not self.card_lock.acquire(timeout=30):
+            return print("note: the card is busy", flush=True)
+        try:
+            self.board.send("D", b"\0notet/" + nid + b"\0" + b"1" + voicenotes.clip_text(words).encode())
+            self.board.caught_up()
+        except RuntimeError as e:
+            print("note:", e, flush=True)
+        finally:
+            self.card_lock.release()
 
     def take_note(self, words, pcm, whole=False):
         words = " ".join(str(words).split())
@@ -1687,6 +1701,7 @@ class Hub:
         self.show_for(3, "card_info", "Note enregistrée" if lang == "fr" else "Note saved",
                       words[:60])
         print(f"note saved ({len(sound) // (2 * RATE)} s)", flush=True)
+        return nid
 
     def read_note(self):
         try:

@@ -26,6 +26,8 @@ static void uiLight();
 static void notePath(const Note &n, const char *ending, char *path) { snprintf(path, 40, "/raoul/notes/%s%s", n.id, ending); }
 
 static void notesScan() {
+  char keep[8] = "";  // the note on screen stays the same one when another arrives
+  if (noteOpened >= 0 && noteOpened < noteCount) strlcpy(keep, notes[noteOpened].id, sizeof(keep));
   noteCount = noteNew = 0;
   noteDirty = false;
   File dir = sdOk ? SD_MMC.open("/raoul/notes") : File();
@@ -60,7 +62,9 @@ static void notesScan() {
     noteNew += n.fresh;
   }
   if (noteAt >= noteCount) noteAt = 0;
-  if (noteOpened >= noteCount) noteOpened = -1;
+  noteOpened = -1;
+  for (int i = 0; i < noteCount && *keep; i++)
+    if (!strcmp(notes[i].id, keep)) noteOpened = i;
 }
 
 static void noteHalt() {  // stop the sound; what is on the screen stays

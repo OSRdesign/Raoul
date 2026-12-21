@@ -129,7 +129,7 @@ static PickView pickView[PICK_ROWS];
 static const int NOTE_ROWS = 3;  // the Rec button has the bottom
 struct NoteRowView { lv_obj_t *box, *dot, *text, *when, *secs, *play; };
 static NoteRowView noteRow[NOTE_ROWS];
-static lv_obj_t *recBtn, *recLabel, *recBox, *recTime, *recStop, *notesCount, *notesEmpty, *noteBox, *noteWords, *noteWhenText, *noteFill, *noteNow, *noteLen, *noteBtn[3], *noteBtnText[3];
+static lv_obj_t *noteTrack, *noteThumb, *recBtn, *recLabel, *recBox, *recTime, *recStop, *notesCount, *notesEmpty, *noteBox, *noteWords, *noteWhenText, *noteFill, *noteNow, *noteLen, *noteBtn[3], *noteBtnText[3];
 #endif
 
 static lv_obj_t *panel(lv_obj_t *parent, int x, int y, int w, int h, uint32_t color, int radius = 8) {
@@ -267,6 +267,10 @@ static void pagesBegin() {
   p = pageBox[PAGE_NOTES];
   words(p, &font16, 0xEBEEF5, 10, 6, 100, "Notes");
   notesCount = words(p, &font14, 0x8C94A5, 72, 8, 150, "");
+  noteTrack = panel(p, 315, 28, 3, 135, 0x2D3442, 1);  // the scroll bar, when there are more notes than rows
+  noteThumb = panel(p, 315, 28, 3, 40, 0x8C94A5, 1);
+  show(noteTrack, false);
+  show(noteThumb, false);
   recBtn = panel(p, 84, 176, 152, 36, 0x2D3442, 10);
   panel(recBtn, 14, 13, 10, 10, 0xFF5A5A, 5);
   recLabel = words(recBtn, &font16, 0xEBEEF5, 34, 8, 110, "Rec");
@@ -591,6 +595,14 @@ static void drawNotes() {
     snprintf(b, sizeof(b), "%u:%02u", (unsigned)(s / 60), (unsigned)(s % 60));
     say(recTime, b);
     one = false;
+  }
+  bool more = !one && !noteRecording && noteCount > NOTE_ROWS;
+  show(noteTrack, more);
+  show(noteThumb, more);
+  if (more) {  // where the three rows are among all the notes
+    int h = max(135 * NOTE_ROWS / noteCount, 14), room = 135 - h;
+    lv_obj_set_height(noteThumb, h);
+    lv_obj_set_y(noteThumb, 28 + room * noteAt / (noteCount - NOTE_ROWS));
   }
   show(noteBox, one);
   show(noteWhenText, one);

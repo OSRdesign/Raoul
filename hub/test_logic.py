@@ -904,12 +904,14 @@ check("Stop asks the listener to end it", nh.manual_stop.is_set())
 voice.text = "remember the eggs"
 nh.manual = None
 nh.recorded(b"\0\0" * 32000)
-check("a recording is written down, kept, and the board told it is done",
-      ("n", b"rec done") in nb.sent and any(k == "D" and d[1:7] == b"notet/" and d.endswith(b"1remember the eggs") for k, d in nb.sent))
+firsts = [d for k, d in nb.sent if k == "D" and d[1:7] == b"notet/"]
+check("a recording is kept at once, then its words replace 'transcribing'",
+      ("n", b"rec done") in nb.sent and len(firsts) == 2 and firsts[0].endswith("1Transcribing\u2026".encode())
+      and firsts[1].endswith(b"1remember the eggs") and firsts[0][1:14] == firsts[1][1:14])
 nb.sent.clear()
 voice.text = " "
 nh.recorded(b"\0\0" * 32000)
-check("a recording with no words is not kept", not any(k == "D" for k, _ in nb.sent))
+check("a recording with no words says so", [d for k, d in nb.sent if k == "D" and d[1:7] == b"notet/"][-1].endswith(b"1(no words)"))
 print("FAILED:" if failures else "all passed", failures or "")
 hub.quit.set()
 sys.exit(1 if failures else 0)
