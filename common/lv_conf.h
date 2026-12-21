@@ -2,7 +2,11 @@
 #define LV_CONF_H
 #define LV_COLOR_DEPTH 16
 #define LV_COLOR_16_SWAP 1
+#ifdef RAOUL_FNK  // the launcher, the Clock app and the scenes need more than 64 KB; the pool is in PSRAM
+#define LV_MEM_SIZE (256U * 1024U)
+#else
 #define LV_MEM_SIZE (64U * 1024U)
+#endif
 #ifdef RAOUL_LV_PSRAM  // the plain ESP32 has too little internal RAM for this pool: LVGL takes it from PSRAM
 #define LV_MEM_POOL_INCLUDE "esp32-hal-psram.h"
 #define LV_MEM_POOL_ALLOC ps_malloc
