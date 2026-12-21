@@ -255,6 +255,9 @@ static void audioTask(void *) {
   }
 }
 
+static size_t soundQueued() { return (ringIn + RING - ringOut) % RING; }
+static void soundStop() { ringFlush = true; }
+
 static void queueAudio(const uint8_t *data, size_t len) {
   for (size_t i = 0; i < len; i++) {
     size_t next = (ringIn + 1) % RING;
@@ -336,7 +339,12 @@ static void handle(char type, uint8_t *buf, uint32_t len, int from) {
     case 'P': queueAudio(buf, len); break;
     case 'U': update(buf, len, from); break;
     case 'C': if (charFrame(buf, len)) uiRedress(); break;
-    case 'Q': ringFlush = true; break;
+    case 'Q':
+      ringFlush = true;
+#ifdef RAOUL_FNK
+      noteHalt();
+#endif
+      break;
     case 'V': uiSettings(buf, len); break;
     case 'F': uiFace((char *)buf); break;
     case 'R': uiAsk((char *)buf, len); break;
@@ -348,6 +356,9 @@ static void handle(char type, uint8_t *buf, uint32_t len, int from) {
     case 'G': uiPhoto(buf, len); break;
     case 'D': sdStore(buf, len); break;
     case 'J': sdPlay((char *)buf, uiVolume, queueAudio); break;
+#ifdef RAOUL_FNK
+    case 'n': notesCommand((char *)buf); break;  // "play last", "delete all": the voice notes on the card
+#endif
     case 'L': break;  // the hub's LED colour: no LED on this board
     case 'S': sendFrame('I', nullptr, 0); break;  // no camera
     case 'X': sendFrame('X', (const uint8_t *)uiShadow(), SCREEN_W * SCREEN_H * 2); break;
@@ -371,7 +382,8 @@ static void handle(char type, uint8_t *buf, uint32_t len, int from) {
       sounds[0] = icons[0] = 0;
       if (sdOk) sdList(sounds, sizeof(sounds)), sdList(icons, sizeof(icons), "icons");  // remounts a card that was pulled out and pushed back
       else sdBegin();                                                                  // or one put in after the start
-      n += sdOk ? snprintf(s + n, sizeof(s) - n, " sd=%u sdl=%d snd=%s ico=%s", (unsigned)sdMB, sdLines, sounds, icons)
+      if (noteDirty) notesScan();
+      n += sdOk ? snprintf(s + n, sizeof(s) - n, " sd=%u sdl=%d snd=%s ico=%s notes=%d/%d", (unsigned)sdMB, sdLines, sounds, icons, noteCount, noteNew)
                 : snprintf(s + n, sizeof(s) - n, " sd=none");
 #endif
       sendFrame('H', (const uint8_t *)s, n, from);
@@ -421,5 +433,8 @@ void loop() {
   }
   offlineFace();
   uiTick();
+#ifdef RAOUL_FNK
+  notesTick();
+#endif
   delay(2);
 }

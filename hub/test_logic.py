@@ -12,6 +12,7 @@ os.environ.pop("RAOUL_MIRROR", None)
 
 
 class FakeBoard:
+    status = ""
     def __init__(self):
         self.audio, self.button, self.images = queue.Queue(), queue.Queue(), queue.Queue()
         self.taps = queue.Queue()
@@ -846,6 +847,50 @@ saved.write_text(json.dumps(["light.lamp", "switch.plug", "scene.movie", "sensor
 more = home.catalog()
 check("a seventh tile is refused", home.pick([x["entity_id"] for x in more].index("light.x2"), more) is False
       and len(json.loads(saved.read_text())) == 6)
+# voice notes: asked for in words, sent to the board's SD card, played and deleted there
+import voicenotes
+check("a note is taken in English and in French", voicenotes.command("Take a note: call the plumber") == ("take", "Call the plumber")
+      and voicenotes.command("Prends une note : appeler le plombier \u00e0 No\u00ebl") == ("take", "Appeler le plombier \u00e0 No\u00ebl")
+      and voicenotes.command("take a note") == ("take", ""))
+check("notes are listed, played and deleted by voice",
+      voicenotes.command("do I have any notes?") == ("any",) and voicenotes.command("play the last note") == ("play", "last")
+      and voicenotes.command("supprime la derni\u00e8re note") == ("delete", "last")
+      and voicenotes.command("delete this note") == ("delete", "open") and voicenotes.command("delete all my notes") == ("delete all",))
+check("ordinary talk about notes is left alone", voicenotes.command("note the time") is None
+      and voicenotes.command("what is the capital of France") is None and voicenotes.command("read me a note") is None)
+nb = FakeBoard()
+nb.caught_up = lambda *a, **k: None
+nb.status = "raoul 3 sd=7453 sdl=4 snd= ico= notes=2/1"
+nh = Hub(nb, voice)
+nh.chime = lambda name: None
+check("the board's count of notes is read", nh.notes_status() == (2, 1) and Hub(FakeBoard(), voice).notes_status() is None)
+nh.store_note("Buy milk", b"\1\0" * 16000)
+sent = [(k, d) for k, d in nb.sent if k == "D"]
+sound = [d for k, d in sent if d[1:7] == b"notes/"]
+words = [d for k, d in sent if d[1:7] == b"notet/"]
+check("a note's sound goes to the card, in pieces, before its words", len(sound) == 8 and sent[-1][1] == words[0]
+      and sound[0][0] == 0 and sound[1][0] == 1 and sum(len(d) - 15 for d in sound) == 32000)
+check("a note's words follow, not yet heard", words[0].endswith(b"\0" + b"1Buy milk") and words[0][7:14].startswith(b"n"))
+check("the sound is named like the words", sound[0][7:14] == words[0][7:14] and len(sound[0][7:14]) == 7)
+nb.sent.clear()
+nh.take_note("", b"")
+check("take a note alone waits for the note", nh.note_until > time.time() and "Go ahead." in voice.said)
+nh.note_until = time.time() + 10
+voice.text = "call the plumber"
+nh.heard(b"\0\0" * 32000, False)
+time.sleep(0.5)
+check("what is said next is the note", any(k == "D" and d[1:7] == b"notet/" and d.endswith(b"1call the plumber") for k, d in nb.sent)
+      and nh.note_until == 0)
+nb.sent.clear()
+nh.notes_request(("play", "last"), b"")
+nh.notes_request(("any",), b"")
+nh.notes_request(("delete", "open"), b"")
+check("the board is told what to play and delete", [d for k, d in nb.sent if k == "n"] == [b"play 1", b"play new", b"delete open"])
+nb.status = "raoul 3 sd=7453 sdl=4 snd= ico= notes=40/0"
+nb.sent.clear()
+nh.take_note("one more", b"\0\0" * 16000)
+time.sleep(0.2)
+check("a full card takes no more", not any(k == "D" for k, _ in nb.sent))
 print("FAILED:" if failures else "all passed", failures or "")
 hub.quit.set()
 sys.exit(1 if failures else 0)

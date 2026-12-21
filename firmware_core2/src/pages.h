@@ -8,7 +8,11 @@
 
 static void uiSend(const char *text);  // to the hub (main.cpp)
 
-enum Page { PAGE_FACE, PAGE_CLOCK, PAGE_SESSIONS, PAGE_HOME, PAGE_SETTINGS, PAGES };
+enum Page { PAGE_FACE, PAGE_CLOCK, PAGE_SESSIONS, PAGE_HOME,
+#ifdef RAOUL_FNK
+            PAGE_NOTES,  // voice notes kept on the SD card
+#endif
+            PAGE_SETTINGS, PAGES };
 enum Gesture : uint8_t { G_TAP, G_LONG, G_LEFT, G_RIGHT, G_UP, G_DOWN };
 struct Touched { uint8_t kind; int16_t x, y; };
 
@@ -32,6 +36,8 @@ static Row rows[MAX_ROWS];
 static int rowCount = 0, scrolled = 0, uiVolume = 100;
 static uint32_t timerDue = 0, clockBase = 0;  // local time = clockBase + millis()/1000, once the hub has told it
 static char timerLabel[32] = "";
+
+#include "notes.h"
 
 static uint32_t uiNow() { return clockBase ? clockBase + millis() / 1000 : 0; }
 
@@ -119,6 +125,12 @@ struct TileView { lv_obj_t *box, *dot, *name, *state; };
 static TileView tileView[MAX_TILES];
 struct PickView { lv_obj_t *box, *tick, *name; };
 static PickView pickView[PICK_ROWS];
+#ifdef RAOUL_FNK
+static const int NOTE_ROWS = 4;
+struct NoteRowView { lv_obj_t *box, *dot, *text, *when, *secs, *play; };
+static NoteRowView noteRow[NOTE_ROWS];
+static lv_obj_t *notesCount, *notesEmpty, *noteBox, *noteWords, *noteWhenText, *noteFill, *noteNow, *noteLen, *noteBtn[3], *noteBtnText[3];
+#endif
 
 static lv_obj_t *panel(lv_obj_t *parent, int x, int y, int w, int h, uint32_t color, int radius = 8) {
   lv_obj_t *o = lv_obj_create(parent);
@@ -251,6 +263,41 @@ static void pagesBegin() {
     show(v.box, false);
   }
 
+#ifdef RAOUL_FNK
+  p = pageBox[PAGE_NOTES];
+  words(p, &font16, 0xEBEEF5, 10, 6, 100, "Notes");
+  notesCount = words(p, &font14, 0x8C94A5, 80, 8, 150, "");
+  notesEmpty = words(p, &font14, 0x8C94A5, 20, 90, SCREEN_W - 40, "", LV_TEXT_ALIGN_CENTER);
+  lv_label_set_long_mode(notesEmpty, LV_LABEL_LONG_WRAP);
+  lv_obj_set_height(notesEmpty, 60);
+  for (int i = 0; i < NOTE_ROWS; i++) {
+    NoteRowView &v = noteRow[i];
+    v.box = panel(p, 8, 28 + i * 45, 304, 41, 0x181C24, 7);
+    v.dot = panel(v.box, 8, 16, 8, 8, 0xDE7C5A, 4);
+    v.text = words(v.box, &font16, 0xEBEEF5, 24, 3, 240, "");
+    v.when = words(v.box, &font14, 0x8C94A5, 24, 22, 170, "");
+    v.secs = words(v.box, &font14, 0x8C94A5, 212, 22, 52, "", LV_TEXT_ALIGN_RIGHT);
+    v.play = words(v.box, &font16, 0x5ADC78, 270, 10, 26, LV_SYMBOL_PLAY, LV_TEXT_ALIGN_CENTER);
+    show(v.box, false);
+  }
+  noteBox = panel(p, 8, 28, 304, 114, 0x181C24, 8);
+  noteWords = words(noteBox, &font16, 0xEBEEF5, 10, 6, 284, "");
+  lv_label_set_long_mode(noteWords, LV_LABEL_LONG_WRAP);
+  lv_obj_set_height(noteWords, 72);
+  noteWhenText = words(p, &font14, 0x8C94A5, 112, 8, 150, "", LV_TEXT_ALIGN_RIGHT);
+  panel(noteBox, 10, 84, 284, 6, 0x2D3442, 3);
+  noteFill = panel(noteBox, 10, 84, 1, 6, 0xDE7C5A, 3);
+  noteNow = words(noteBox, &font14, 0x8C94A5, 10, 92, 60, "");
+  noteLen = words(noteBox, &font14, 0x8C94A5, 234, 92, 60, "", LV_TEXT_ALIGN_RIGHT);
+  const uint32_t btnColor[3] = {0x5AA9FF, 0xFF8A8A, 0x8C94A5};
+  for (int i = 0; i < 3; i++) {
+    noteBtn[i] = panel(p, 50 + i * 80, 150, 70, 34, 0x181C24, 8);
+    noteBtnText[i] = words(noteBtn[i], &font16, btnColor[i], 0, 7, 70, "", LV_TEXT_ALIGN_CENTER);
+  }
+  show(noteBox, false);
+  for (int i = 0; i < 3; i++) show(noteBtn[i], false);
+#endif
+
   p = pageBox[PAGE_SETTINGS];
   both(words(p, &font16, 0xEBEEF5, 10, 6, 120, ""), "Settings", "Réglages");
   if (sdOk) lv_label_set_text_fmt(words(p, &font14, 0x8C94A5, 120, 8, 112, "", LV_TEXT_ALIGN_RIGHT), "SD %u.%u GB", (unsigned)(sdMB / 1024), (unsigned)(sdMB % 1024 * 10 / 1024));
@@ -267,11 +314,17 @@ static void pagesBegin() {
   lv_obj_set_style_bg_opa(statusBox, LV_OPA_TRANSP, 0);
   for (int i = 0; i < 4; i++) wifiBar[i] = panel(statusBox, i * 5, 13 - i * 3, 3, 5 + i * 3, 0x464C5A, 1);
   wifiUsb = words(statusBox, &font14, 0x8C94A5, 0, 2, 24, "");
+#ifdef RAOUL_FNK
+  notesScan();
+#endif
 }
 
 static void uiTurnTo(int page) {
   uiPage = page;
   picking = false;
+#ifdef RAOUL_FNK
+  if (page != PAGE_NOTES && noteOpened >= 0) noteClose();  // leaving the Notes: the sound stops
+#endif
   for (int i = 1; i < PAGES; i++) show(pageBox[i], i == page);
 }
 
@@ -322,6 +375,19 @@ static void tapped(const Touched &t) {
     }
     return;
   }
+#ifdef RAOUL_FNK
+  if (uiPage == PAGE_NOTES) {
+    if (noteOpened < 0) {
+      int i = noteAt + (t.y - 28) / 45;
+      if (t.y >= 28 && i < noteCount && i < noteAt + NOTE_ROWS) noteChain = false, notePlay(i);
+    } else if (t.y >= 146 && t.y < 188) {
+      if (t.x >= 40 && t.x < 125) noteFile ? notePause() : notePlay(noteOpened);
+      else if (t.x >= 125 && t.x < 205) noteDelete(noteOpened);
+      else if (t.x >= 205 && t.x < 290) noteClose();
+    }
+    return;
+  }
+#endif
   if (uiPage == PAGE_SESSIONS) {
     for (auto &v : rowView)
       if (!lv_obj_has_flag(v.box, LV_OBJ_FLAG_HIDDEN) && t.y >= lv_obj_get_y(v.box) &&
@@ -391,6 +457,10 @@ static void gestures() {
     else if (t.kind == G_RIGHT) uiTurnTo((uiPage + PAGES - 1) % PAGES);
     else if (t.kind == G_UP && uiPage == PAGE_SESSIONS && scrolled < rowCount - 1) scrolled++;
     else if (t.kind == G_DOWN && uiPage == PAGE_SESSIONS && scrolled > 0) scrolled--;
+#ifdef RAOUL_FNK
+    else if (t.kind == G_UP && uiPage == PAGE_NOTES && noteOpened < 0) noteAt = min(noteAt + 1, max(noteCount - NOTE_ROWS, 0));
+    else if (t.kind == G_DOWN && uiPage == PAGE_NOTES && noteOpened < 0) noteAt = max(noteAt - 1, 0);
+#endif
     else if (t.kind == G_TAP) tapped(t);
     else if (t.kind == G_LONG && uiPage == PAGE_SETTINGS && t.x >= 216 && t.y >= 132 && t.y < 196) powerOff();
     else if (t.kind == G_LONG && uiPage != PAGE_SETTINGS) tapped(t);
@@ -476,6 +546,65 @@ static void drawSessions() {
   say(emptyText, rowCount ? "" : uiFrench ? "Aucune session au travail" : "No session at work");
 }
 
+#ifdef RAOUL_FNK
+// "Today 14:32", "Yesterday 09:10", "Mon 18 Dec": the id of a note is the time it was taken
+static void noteWhen(const Note &n, char *out, size_t size) {
+  static const char *const DAYS[2][7] = {{"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"}, {"dim", "lun", "mar", "mer", "jeu", "ven", "sam"}};
+  static const char *const MONTHS[2][12] = {{"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"},
+                                            {"janv", "févr", "mars", "avr", "mai", "juin", "juil", "août", "sept", "oct", "nov", "déc"}};
+  time_t t = strtoul(n.id + 1, nullptr, 36);
+  struct tm tm;
+  gmtime_r(&t, &tm);
+  uint32_t now = uiNow();
+  long ago = now ? (long)(now / 86400) - (long)(t / 86400) : 99;
+  if (ago == 0) snprintf(out, size, "%s %02d:%02d", uiFrench ? "Aujourd'hui" : "Today", tm.tm_hour, tm.tm_min);
+  else if (ago == 1) snprintf(out, size, "%s %02d:%02d", uiFrench ? "Hier" : "Yesterday", tm.tm_hour, tm.tm_min);
+  else snprintf(out, size, "%s %d %s", DAYS[uiFrench][tm.tm_wday], tm.tm_mday, MONTHS[uiFrench][tm.tm_mon]);
+}
+
+static void drawNotes() {
+  bool one = noteOpened >= 0;
+  char b[64];
+  show(noteBox, one);
+  show(noteWhenText, one);
+  show(notesCount, !one);
+  for (int i = 0; i < 3; i++) show(noteBtn[i], one);
+  if (one) {
+    const Note &n = notes[noteOpened];
+    noteWhen(n, b, sizeof(b));
+    say(noteWhenText, b);
+    say(noteWords, n.text);
+    int heard = noteHeard();
+    snprintf(b, sizeof(b), "%d:%02d", heard / 60, heard % 60);
+    say(noteNow, b);
+    snprintf(b, sizeof(b), "%d:%02d", n.secs / 60, n.secs % 60);
+    say(noteLen, b);
+    lv_obj_set_width(noteFill, max(284 * min(heard, (int)n.secs) / max((int)n.secs, 1), 1));
+    say(noteBtnText[0], notePlaying ? "Pause" : uiFrench ? "Lire" : "Play");
+    say(noteBtnText[1], uiFrench ? "Effacer" : "Delete");
+    say(noteBtnText[2], uiFrench ? "Retour" : "Back");
+  } else {
+    snprintf(b, sizeof(b), uiFrench ? "%d note%s · %d à écouter" : "%d note%s · %d new", noteCount, noteCount == 1 ? "" : "s", noteNew);
+    say(notesCount, noteCount ? b : "");
+    say(notesEmpty, noteCount ? "" : !sdOk ? (uiFrench ? "Pas de carte SD." : "No SD card.")
+                                         : uiFrench ? "Aucune note. Dis : « prends une note »." : "No notes. Say: \"take a note\".");
+  }
+  for (int i = 0; i < NOTE_ROWS; i++) {
+    NoteRowView &v = noteRow[i];
+    int at = noteAt + i;
+    show(v.box, !one && at < noteCount);
+    if (one || at >= noteCount) continue;
+    const Note &n = notes[at];
+    show(v.dot, n.fresh);
+    say(v.text, n.text);
+    noteWhen(n, b, sizeof(b));
+    say(v.when, b);
+    snprintf(b, sizeof(b), "%d:%02d", n.secs / 60, n.secs % 60);
+    say(v.secs, b);
+  }
+}
+#endif
+
 static void drawHome() {
   char title[24];
   snprintf(title, sizeof(title), picking ? (uiFrench ? "Tuiles %d/%d" : "Tiles %d/%d") : (uiFrench ? "Maison" : "Home"), tileCount, MAX_TILES);
@@ -537,6 +666,9 @@ static void pagesTick(bool hidden) {
   drawStatus(hidden || (uiPage == PAGE_CLOCK && uiNight()));
   if (uiPage == PAGE_CLOCK) drawClock();
   else if (uiPage == PAGE_SESSIONS) drawSessions();
+#ifdef RAOUL_FNK
+  else if (uiPage == PAGE_NOTES) drawNotes();
+#endif
   else if (uiPage == PAGE_HOME) {
     for (int i = 0; i < saidCount; i++) say(said[i].label, uiFrench ? said[i].fr : said[i].en);
     drawHome();

@@ -9,8 +9,9 @@
 static bool sdOk = false;
 static uint32_t sdMB = 0;
 static int sdLines = 0;  // data lines that work: 4, or 1 on a card that will not do four
-static const char *FOLDERS[] = {"sounds", "icons"};
-static const char *ENDINGS[] = {".raw", ".bin"};
+static const char *FOLDERS[] = {"sounds", "icons", "notes", "notes"};
+static const char *ENDINGS[] = {".raw", ".bin", ".raw", ".txt"};
+static volatile bool noteDirty = false;  // a note's words arrived: the Notes page must read the folder again
 
 static void sdBegin() {
   SD_MMC.end();  // again, after a card was taken out and put back
@@ -33,10 +34,13 @@ static void sdBegin() {
   }
 }
 
-// "boot" (a sound), "sounds/boot" or "icons/rain" -> /raoul/sounds/boot.raw, /raoul/icons/rain.bin
+// "boot" (a sound), "sounds/boot" or "icons/rain" -> /raoul/sounds/boot.raw, /raoul/icons/rain.bin;
+// "notes/n1abcde" is a voice note's sound, "notet/n1abcde" its words
 static bool cardPath(const char *name, char *path) {
   int kind = 0;
   if (!strncmp(name, "icons/", 6)) kind = 1, name += 6;
+  else if (!strncmp(name, "notes/", 6)) kind = 2, name += 6;
+  else if (!strncmp(name, "notet/", 6)) kind = 3, name += 6;
   else if (!strncmp(name, "sounds/", 7)) name += 7;
   size_t n = strlen(name);
   if (!n || n > 12) return false;
@@ -57,6 +61,7 @@ static void sdStore(const uint8_t *buf, uint32_t len) {
   if (!f) return;
   f.write(buf + 1 + n + 1, len - 1 - n - 1);
   f.close();
+  if (!strncmp(name, "notet/", 6)) noteDirty = true;  // the words come last
 }
 
 // the folder, mounted again once if it cannot be read (a card pulled out and pushed back)

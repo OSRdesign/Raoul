@@ -22,6 +22,7 @@ import extras
 import house
 import weather
 import sounds
+import voicenotes
 import wifilink
 
 HERE = pathlib.Path(__file__).parent
@@ -590,6 +591,7 @@ class Hub:
         self.muted = False
         self.volume = 1.0
         self.card_lock = threading.Lock()
+        self.note_until = 0.0  # after "take a note" alone: the next thing said is the note
         self.house = house.House() if CORE2 and (HERE / "ha.json").exists() else None
         self.weather = weather.Weather() if CORE2 and os.environ.get("RAOUL_WEATHER") == "1" else None
         self.tiled = None
@@ -1579,6 +1581,82 @@ class Hub:
                 return self.show_for(4, "card_info", "...", "nothing heard from it yet")
             self.say(speakable(last)[:320], follow=False)
 
+    # ---- voice notes: the Freenove board keeps them on its SD card; the hub only hears them and sends them there
+    def notes_status(self):
+        """(notes on the card, not heard yet), or None when this board keeps none."""
+        m = re.search(r" notes=(\d+)/(\d+)", self.board.status)
+        return (int(m.group(1)), int(m.group(2))) if m else None
+
+    def tell(self, en, fr, follow=False):
+        self.say(fr if self.voice.lang == "fr" else en, follow=follow)
+
+    def notes_request(self, asked, pcm):
+        total, fresh = self.notes_status()
+        kind = asked[0]
+        if kind == "take":
+            return self.take_note(asked[1], pcm)
+        if kind == "any":
+            if not total:
+                return self.tell("You have no notes.", "Tu n'as aucune note.")
+            if not fresh:
+                return self.tell(f"No new notes. You have {total}. Say: play the last note.",
+                                 f"Pas de nouvelle note. Tu en as {total}. Dis : joue la dernière note.")
+            self.tell(f"You have {fresh} new note{'s' * (fresh > 1)}.", f"Tu as {fresh} nouvelle{'s' * (fresh > 1)} note{'s' * (fresh > 1)}.")
+            return self.board.send("n", b"play new")
+        if not total:
+            return self.tell("You have no notes.", "Tu n'as aucune note.")
+        if kind == "play":
+            at = {"last": 1, "first": total}.get(asked[1], asked[1])
+            if not 1 <= at <= total:
+                return self.tell(f"You have only {total} notes.", f"Tu n'as que {total} notes.")
+            return self.board.send("n", f"play {at}".encode())
+        if kind == "delete":
+            at = {"last": "last", "open": "open", "first": str(total)}[asked[1]]
+            self.board.send("n", f"delete {at}".encode())
+            return self.tell("Note deleted.", "Note effacée.")
+        if kind == "delete all":  # asked again, off the thread that listens: the answer is heard by it
+            def confirm():
+                fr = self.voice.lang == "fr"
+                answer = self.choose("Tout effacer ?" if fr else "Delete all the notes?", ["Oui", "Non"] if fr else ["Yes", "No"])
+                if answer in ("Yes", "Oui"):
+                    self.board.send("n", b"delete all")
+                    self.tell("All the notes are deleted.", "Toutes les notes sont effacées.")
+            threading.Thread(target=confirm, daemon=True).start()
+
+    def take_note(self, words, pcm, whole=False):
+        words = " ".join(str(words).split())
+        if whole and re.fullmatch(r"(cancel|never ?mind|forget it|no|annule|laisse tomber|oublie|non)[ .!]*", voicenotes.plain(words).lower()):
+            return self.tell("Okay, no note.", "D'accord, pas de note.")
+        if not words:
+            self.note_until = time.time() + 25
+            return self.tell("Go ahead.", "Je t'écoute.", follow=True)
+        if self.notes_status()[0] >= voicenotes.MAX_NOTES:
+            return self.tell("The notes are full. Delete some first.", "Les notes sont pleines. Efface-en d'abord.")
+        threading.Thread(target=self.store_note, args=(words, pcm), daemon=True).start()
+
+    def store_note(self, words, pcm):
+        """The sound, then the words (the board lists a note when its words are there), then wait until it has them."""
+        nid = voicenotes.note_id(time.time() + time.localtime().tm_gmtoff).encode()
+        sound = bytes(pcm[:RATE * 2 * voicenotes.MAX_SECONDS])
+        text = b"1" + voicenotes.clip_text(words).encode()
+        if not self.card_lock.acquire(timeout=30):
+            return print("note: the card is busy", flush=True)
+        try:
+            for off in range(0, len(sound), 4096):
+                self.board.send("D", bytes([off > 0]) + b"notes/" + nid + b"\0" + sound[off:off + 4096])
+                time.sleep(0.03)
+            self.board.send("D", b"\0notet/" + nid + b"\0" + text)
+            self.board.caught_up()
+        except RuntimeError as e:
+            return print("note:", e, flush=True)
+        finally:
+            self.card_lock.release()
+        lang = self.voice.lang
+        self.chime("done")
+        self.show_for(3, "card_info", "Note enregistrée" if lang == "fr" else "Note saved",
+                      words[:60])
+        print(f"note saved ({len(sound) // (2 * RATE)} s)", flush=True)
+
     def read_note(self):
         try:
             note = random.choice(json.loads(NOTES_FILE.read_text(encoding="utf-8")))
@@ -1776,6 +1854,13 @@ class Hub:
             return self.render()
         self.poke()
         self.override = None
+        if self.note_until:  # "take a note" was said alone: this is the note
+            waiting, self.note_until = self.note_until > time.time() and not need_wake, 0.0
+            if waiting:
+                return self.take_note(text, pcm, whole=True)
+        asked = voicenotes.command(text) if CORE2 and self.notes_status() is not None else None
+        if asked:
+            return self.notes_request(asked, pcm)
         if self.local_command(text):
             return
         if self.heard_again(text):
