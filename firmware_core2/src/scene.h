@@ -30,7 +30,7 @@ static const lv_img_dsc_t *sceneIcon(const char *name) {
   size_t size = 0;
   uint8_t *data = sdLoad(path, &size);
   memset(&c.dsc, 0, sizeof(c.dsc));
-  if (!data || size < 4) return nullptr;
+  if (!data || size < 4) return free(data), nullptr;
   int w = data[0] | data[1] << 8, h = data[2] | data[3] << 8;  // two numbers, then the pixels
   if ((size_t)w * h * 3 + 4 != size) return free(data), nullptr;
   c.dsc.header.cf = LV_IMG_CF_TRUE_COLOR_ALPHA;

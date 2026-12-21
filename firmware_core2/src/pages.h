@@ -440,6 +440,7 @@ static void uiTurnTo(int page) {
   shadeClose();  // whatever turns the page takes the quick settings away
   if (page != PAGE_NOTES && noteOpened >= 0) noteClose();  // leaving the Notes: the sound stops
   if (page != PAGE_NOTES && noteRecording) noteRecording = false, uiSend("record stop");
+  if (page == PAGE_NOTES) sdWake();  // a card given up on is tried once more
 #endif
   for (int i = 1; i < PAGES; i++) show(pageBox[i], i == page);
 }
@@ -524,6 +525,7 @@ static void tapped(const Touched &t) {
   }
 #ifdef RAOUL_FNK
   if (uiPage == PAGE_NOTES) {
+    sdWake();  // a card given up on is tried once more
     if (noteRecording) {  // any touch stops it
       noteRecording = false;
       uiSend("record stop");
@@ -737,7 +739,7 @@ static void noteWhen(const Note &n, char *out, size_t size) {
 }
 
 static void drawNotes() {
-  bool one = noteOpened >= 0;
+  bool one = noteOpened >= 0 && noteOpened < noteCount;
   char b[64];
   show(recBtn, !one && !noteRecording && sdOk);
   say(recLabel, uiFrench ? "Enregistrer" : "Rec");

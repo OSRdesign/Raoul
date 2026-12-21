@@ -397,14 +397,16 @@ static void handle(char type, uint8_t *buf, uint32_t len, int from) {
       int n = snprintf(s, sizeof(s), "raoul 3 played=%u junk=%u wifi=%s rssi=%d up=%lu reset=%d board=" RAOUL_BOARD_NAME " bat=%d mv=%d chg=%d char=%x",
                        played, junk, up ? WiFi.localIP().toString().c_str() : wifiSsid.length() ? "joining" : "off",
                        up ? (int)WiFi.RSSI() : 0, millis() / 1000, (int)esp_reset_reason(), level, mv, charging, (unsigned)charId);
+      n = constrain(n, 0, (int)sizeof(s) - 1);  // snprintf says what it would have written: never more than s holds
 #ifdef RAOUL_FNK
       char sounds[260], icons[160];
       sounds[0] = icons[0] = 0;
-      if (sdOk) sdList(sounds, sizeof(sounds)), sdList(icons, sizeof(icons), "icons");  // remounts a card that was pulled out and pushed back
-      else sdBegin();                                                                  // or one put in after the start
+      // a card that fails here is dropped and tried again later (card.h, sdTick); this never mounts it
+      if (sdOk) sdList(sounds, sizeof(sounds)), sdList(icons, sizeof(icons), "icons");
       if (noteDirty) notesScan();
       n += sdOk ? snprintf(s + n, sizeof(s) - n, " sd=%u sdl=%d snd=%s ico=%s notes=%d/%d", (unsigned)sdMB, sdLines, sounds, icons, noteCount, noteNew)
                 : snprintf(s + n, sizeof(s) - n, " sd=none");
+      n = constrain(n, 0, (int)sizeof(s) - 1);
 #endif
       sendFrame('H', (const uint8_t *)s, n, from);
       break;
@@ -445,6 +447,9 @@ static void offlineFace() {
 }
 
 void loop() {
+#ifdef RAOUL_FNK
+  sdTick();  // a card that went bad is unmounted here, where nothing has a file open; a planned retry is made here too
+#endif
   if (linkService()) heardHub = millis();
   for (int n = 0; n < 8; n++) {  // frames first, then a slice of screen time
     if (Serial.available()) readFrame(1);
