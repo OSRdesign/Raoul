@@ -126,10 +126,10 @@ static TileView tileView[MAX_TILES];
 struct PickView { lv_obj_t *box, *tick, *name; };
 static PickView pickView[PICK_ROWS];
 #ifdef RAOUL_FNK
-static const int NOTE_ROWS = 4;
+static const int NOTE_ROWS = 3;  // the Rec button has the bottom
 struct NoteRowView { lv_obj_t *box, *dot, *text, *when, *secs, *play; };
 static NoteRowView noteRow[NOTE_ROWS];
-static lv_obj_t *recBtn, *recBox, *recTime, *recStop, *notesCount, *notesEmpty, *noteBox, *noteWords, *noteWhenText, *noteFill, *noteNow, *noteLen, *noteBtn[3], *noteBtnText[3];
+static lv_obj_t *recBtn, *recLabel, *recBox, *recTime, *recStop, *notesCount, *notesEmpty, *noteBox, *noteWords, *noteWhenText, *noteFill, *noteNow, *noteLen, *noteBtn[3], *noteBtnText[3];
 #endif
 
 static lv_obj_t *panel(lv_obj_t *parent, int x, int y, int w, int h, uint32_t color, int radius = 8) {
@@ -266,10 +266,10 @@ static void pagesBegin() {
 #ifdef RAOUL_FNK
   p = pageBox[PAGE_NOTES];
   words(p, &font16, 0xEBEEF5, 10, 6, 100, "Notes");
-  notesCount = words(p, &font14, 0x8C94A5, 72, 8, 108, "");
-  recBtn = panel(p, 186, 3, 44, 22, 0x2D3442, 6);
-  panel(recBtn, 7, 6, 10, 10, 0xFF5A5A, 5);
-  words(recBtn, &font14, 0xEBEEF5, 20, 2, 24, "Rec");
+  notesCount = words(p, &font14, 0x8C94A5, 72, 8, 150, "");
+  recBtn = panel(p, 84, 176, 152, 36, 0x2D3442, 10);
+  panel(recBtn, 14, 13, 10, 10, 0xFF5A5A, 5);
+  recLabel = words(recBtn, &font16, 0xEBEEF5, 34, 8, 110, "Rec");
   recBox = panel(p, 8, 28, 304, 100, 0x181C24, 8);
   panel(recBox, 20, 20, 16, 16, 0xFF5A5A, 8);
   words(recBox, &font16, 0xEBEEF5, 46, 16, 200, "Recording");
@@ -392,8 +392,8 @@ static void tapped(const Touched &t) {
     if (noteRecording) {  // any touch stops it
       noteRecording = false;
       uiSend("record stop");
-    } else if (noteOpened < 0 && t.y < 28) {
-      if (t.x >= 176 && t.x < 240 && sdOk) noteRecording = true, noteRecStart = millis(), uiSend("record");
+    } else if (noteOpened < 0 && t.y >= 170) {  // the Rec button, at the bottom
+      if (t.x >= 76 && t.x < 244 && t.y < 218 && sdOk) noteRecording = true, noteRecStart = millis(), uiSend("record");
     } else if (noteOpened < 0) {
       int i = noteAt + (t.y - 28) / 45;
       if (t.y >= 28 && i < noteCount && i < noteAt + NOTE_ROWS) noteChain = false, notePlay(i);
@@ -583,6 +583,7 @@ static void drawNotes() {
   bool one = noteOpened >= 0;
   char b[64];
   show(recBtn, !one && !noteRecording && sdOk);
+  say(recLabel, uiFrench ? "Enregistrer" : "Rec");
   show(recBox, noteRecording);
   show(recStop, noteRecording);
   if (noteRecording) {
