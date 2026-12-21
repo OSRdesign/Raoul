@@ -20,6 +20,7 @@ from PIL import Image
 
 import extras
 import house
+import weather
 import sounds
 import wifilink
 
@@ -124,12 +125,13 @@ class Board:
         self.reader = threading.Thread(target=self._reader, daemon=True)
         self.reader.start()
 
-    def on_card(self):
-        """{sound: bytes} of what is on the board's SD card, or None when it has none."""
-        found = re.search(r" sd=\d+ sdl=\d snd=(\S*)", self.status)
+    def on_card(self, folder="snd"):
+        """{name: bytes} of the sounds ("snd") or icons ("ico") on the board's SD card, or None when it has none."""
+        found = re.search(r" sd=\d+ sdl=\d snd=(\S*)(?: ico=(\S*))?", self.status)
         if not found:
             return None
-        return {k: int(v) for k, v in (p.split(":") for p in found.group(1).split(",") if ":" in p)}
+        listed = found.group(1) if folder == "snd" else found.group(2) or ""
+        return {k: int(v) for k, v in (p.split(":") for p in listed.split(",") if ":" in p)}
 
     def _open(self):
         only = os.environ.get("RAOUL_LINK")  # "usb" or "wifi"
@@ -589,8 +591,10 @@ class Hub:
         self.volume = 1.0
         self.card_lock = threading.Lock()
         self.house = house.House() if CORE2 and (HERE / "ha.json").exists() else None
+        self.weather = weather.Weather() if CORE2 and os.environ.get("RAOUL_WEATHER") == "1" else None
         self.tiled = None
         self.listed_house = []
+        self.weather_line, self.weather_at = "", 0.0
         self.ask = None  # {event, answer}
         self.load_settings()
         self.board.greet = self.greeted  # again whenever the board (re)appears
@@ -1306,6 +1310,8 @@ class Hub:
             self.say("D'accord, plus de validations." if fr else "Approvals are off.", follow=False)
         elif intercom_message(text):
             self.send_message(intercom_message(text))
+        elif CORE2 and weather.weather_command(text):
+            self.ask_weather(*weather.weather_command(text))
         elif CORE2 and tile_command(text):
             self.edit_tiles(*tile_command(text))
         elif level_command(text):
@@ -1315,6 +1321,34 @@ class Hub:
         else:
             return False
         return True
+
+    def ask_weather(self, what, city, show_only=False):
+        """A forecast on the screen and in words, for the home city or any other; or a new home city."""
+        lang = self.voice.lang
+        fr = lang == "fr"
+        if not self.weather:
+            return self.say("La météo est désactivée : mets RAOUL_WEATHER=1 dans raoul.env." if fr
+                            else "The weather is off: put RAOUL_WEATHER=1 in raoul.env.", follow=False)
+        try:
+            if what == "set":
+                place = self.weather.find(city, lang)
+                if not place:
+                    return self.say(f"Je ne trouve pas {city}." if fr else f"I can't find {city}.", follow=False)
+                self.weather.remember(place)
+                self.weather_at, self.tiled = 0.0, None
+                return self.say(f"D'accord, j'habite à {place[0]}, {place[1]}." if fr else f"Okay, home is {place[0]}, {place[1]}.", follow=False)
+            home = self.weather.home()
+            place = self.weather.find(city, lang) if city else home
+            if not place:
+                return self.say(f"Je ne trouve pas {city}." if fr else f"I can't find {city}.", follow=False)
+            data = self.weather.forecast(place)
+        except (OSError, ValueError, KeyError):
+            return self.say("Je n'arrive pas à joindre la météo." if fr else "I can't reach the weather.", follow=False)
+        fit = lambda s, most: screen_text(on_screen(" ".join(str(s).split()), lang))[:most]
+        if CORE2:
+            self.board.send("Z", self.weather.scene(place, data, lang, fit))
+        if not show_only:
+            self.say(self.weather.sentence(place, data, lang, place != home), follow=False)
 
     def edit_tiles(self, what, name):
         fr = self.voice.lang == "fr"
@@ -1436,6 +1470,15 @@ class Hub:
                 for off in range(0, len(pcm), 4096):
                     self.board.send("D", bytes([off > 0]) + name.encode() + b"\0" + pcm[off:off + 4096])
                     time.sleep(0.03)
+            if self.weather:  # the pictures of the forecast
+                icons = self.board.on_card("ico") or {}
+                for name in weather.ICONS:
+                    pic = weather.icon_file(name)
+                    if icons.get(name) == len(pic):
+                        continue
+                    for off in range(0, len(pic), 4096):
+                        self.board.send("D", bytes([off > 0]) + b"icons/" + name.encode() + b"\0" + pic[off:off + 4096])
+                        time.sleep(0.03)
             self.board.send("?")
         finally:
             self.card_lock.release()
@@ -1478,13 +1521,20 @@ class Hub:
         if msg != self.shown:
             self.board.send("O", msg.encode()[:4000])
             self.shown = msg
-        if self.house:
+        if self.house or self.weather:
             lang = getattr(self.voice, "lang", "en")
             fit = lambda s, most: screen_text(on_screen(" ".join(str(s).split()), lang))[:most]
-            tiled = "\n".join([self.house.weather(lang), *("\t".join(t) for t in self.house.tiles(fit))])
+            if self.weather and time.time() - self.weather_at > 60:  # the clock's line, asked for away from this loop
+                self.weather_at = time.time()
+                threading.Thread(target=lambda: setattr(self, "weather_line", self.weather.current(lang)), daemon=True).start()
+            line = self.weather_line
+            tiles = self.house.tiles(fit) if self.house else []
+            tiled = "\n".join([line, *("\t".join(t) for t in tiles)])
             if tiled != self.tiled:
                 self.board.send("T", tiled.encode()[:2000])
                 self.tiled = tiled
+                if not self.house:
+                    return
                 self.listed_house = self.house.catalog()
                 chosen = {s["entity_id"] for s in self.house.picked()}
                 kinds = lambda d: "t" if d in house.TOGGLES else "b" if d in house.PRESSES else "s"
@@ -1503,6 +1553,8 @@ class Hub:
             except (OSError, ValueError) as e:
                 print("tile:", type(e).__name__, e, flush=True)
             self.tiled = None  # shown again as the house has it
+        elif what == "forecast" and self.weather:
+            self.ask_weather("show", "", show_only=True)
         elif what == "pick" and self.house:
             if not self.house.pick(n, self.listed_house):
                 self.show_for(3, "card_info", "Full" if self.voice.lang != "fr" else "Plein", "6 tiles at most" if self.voice.lang != "fr" else "6 tuiles au plus")

@@ -22,7 +22,8 @@ static void uiGesture(uint8_t kind, int x, int y) {
   xQueueSend(touchQueue, &t, 0);
 }
 
-static bool uiTalkPage() { return uiPage == PAGE_FACE || uiPage == PAGE_CLOCK; }
+static bool sceneUp();
+static bool uiTalkPage() { return !sceneUp() && (uiPage == PAGE_FACE || uiPage == PAGE_CLOCK); }
 
 // ---- what the hub tells
 struct Row { uint8_t depth; char state[10], name[28], act[52]; uint32_t since; };
@@ -149,6 +150,8 @@ static void say(lv_obj_t *l, const char *text) {
 }
 
 static void show(lv_obj_t *o, bool yes) { yes ? lv_obj_clear_flag(o, LV_OBJ_FLAG_HIDDEN) : lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN); }
+
+#include "scene.h"
 
 // the words of the settings screen, set again when the language changes
 static struct { lv_obj_t *label; const char *en, *fr; } said[12];
@@ -293,6 +296,7 @@ static bool uiNight() {
 }
 
 static void tapped(const Touched &t) {
+  if (uiPage == PAGE_CLOCK && *weather && t.y >= 140 && t.y < 172) return uiSend("forecast 1");  // the weather line
   if (uiPage == PAGE_CLOCK) return uiTurnTo(PAGE_FACE);
   if (uiPage == PAGE_HOME && t.y < 28) {  // the button in the title row: Choose, then Done
     if (t.x >= 140 && t.x < 232) picking = !picking, pickAt = 0;
@@ -376,6 +380,10 @@ static void gestures() {
   Touched t;
   while (xQueueReceive(touchQueue, &t, 0)) {
     uiWake();
+    if (sceneUp()) {  // a touch closes what Raoul put up, and does nothing else
+      sceneHide();
+      continue;
+    }
     if (picking && t.kind == G_UP) pickAt = min(pickAt + 4, max(pickCount - PICK_ROWS, 0));
     else if (picking && t.kind == G_DOWN) pickAt = max(pickAt - 4, 0);
     else if (picking && (t.kind == G_LEFT || t.kind == G_RIGHT)) {}  // Done leaves, not a swipe
@@ -518,6 +526,7 @@ static void pagesTick(bool hidden) {
   static uint32_t last = 0;
   static uint8_t drawn = PAGE_FACE;
   gestures();
+  if (sceneUp() && millis() > sceneUntil) sceneHide();
   if (clockMin && !uiDark && uiPage != PAGE_CLOCK && !uiFinger && millis() - uiActive > clockMin * 60000u) {
     uiTurnTo(PAGE_CLOCK);
     uiLight();

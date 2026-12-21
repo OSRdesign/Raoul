@@ -803,8 +803,25 @@ home.press(0)
 check("a tapped tile toggles that light", calls[-1] == ("/api/services/homeassistant/toggle", {"entity_id": "light.lamp"}))
 home.press(2)
 check("a sensor is only read, never pressed", len(calls) == 1)
-home.sky = (7, 61)
-check("the weather is said in the screen's language", home.weather("en") == "7\u00b0C  Rain" and home.weather("fr") == "7\u00b0C  Pluie")
+import weather as W
+check("the weather words follow the language", W.sky(61, "en")[1] == "Rain" and W.sky(61, "fr")[1] == "Pluie" and W.sky(0, "en", day=False)[0] == "moon")
+check("a weather request is understood", W.weather_command("What's the weather in New York please") == ("show", "new york")
+      and W.weather_command("m\u00e9t\u00e9o \u00e0 Lyon") == ("show", "lyon") and W.weather_command("quel temps fait-il") == ("show", ""))
+check("a new home city is understood", W.weather_command("set my location to Lille") == ("set", "lille")
+      and W.weather_command("change ma ville pour Nantes") == ("set", "nantes"))
+check("other talk is left alone", W.weather_command("turn on the light") is None and W.weather_command("what time is it") is None)
+check("an icon is its size and pixels", all(len(W.icon_file(k)) == 4 + 36 * 36 * 3 for k in W.ICONS))
+data = {"current": {"time": "2026-12-21T14:30", "temperature_2m": 7.2, "weather_code": 61, "is_day": 1},
+        "hourly": {"time": [f"2026-12-21T{h:02d}:00" for h in range(24)] + [f"2026-12-22T{h:02d}:00" for h in range(24)],
+                   "temperature_2m": list(range(48)), "weather_code": [61] * 48, "is_day": [1] * 48},
+        "daily": {"time": [f"2026-12-{21 + i}" for i in range(6)], "weather_code": [61, 3, 2, 0, 95, 71],
+                  "temperature_2m_max": [9, 10, 12, 13, 11, 2], "temperature_2m_min": [4, 5, 5, 6, 7, -1]}}
+w = W.Weather(saved=pathlib.Path("nowhere-weather.json"))
+check("the next 8 hours start after now", [x[0] for x in w.hours(data)] == list(range(15, 23)))
+scene = json.loads(w.scene(("Lyon", "France", 45.7, 4.8), data, "fr", lambda s, n: str(s)[:n]))
+check("the forecast screen fits one frame and names its pictures", len(json.dumps(scene)) < 7500
+      and {i["n"] for i in scene["i"] if i["k"] == "i"} <= set(W.ICONS) and sum(i["k"] == "i" for i in scene["i"]) == 13)
+check("the forecast is said", "Lyon" in w.sentence(("Lyon", "France", 0, 0), data, "fr", False) and "7 degrees" in w.sentence(("Lyon", "France", 0, 0), data, "en", False))
 saved = pathlib.Path(tempfile.mkdtemp()) / "tiles.json"
 home.wanted = saved
 check("the first tile phrase is understood", H.tile_command("Add the kitchen to the home screen") == ("add", "the kitchen"))

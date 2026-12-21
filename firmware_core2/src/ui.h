@@ -283,6 +283,7 @@ static void uiAskDone() {
 // id, then "title\tfolder\tdeny\tallow\trows"
 static void uiAsk(char *msg, uint32_t len) {
   if (len < 5) return;
+  sceneHide();  // a question comes before the forecast
   uint32_t id;
   memcpy(&id, msg, 4);
   char *part[5] = {msg + 4};

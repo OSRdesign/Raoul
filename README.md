@@ -126,8 +126,12 @@ Swipe sideways between the face, a clock, your sessions and the settings. Hold t
   to hear its last answer (needs questions about your sessions turned on, see Privacy).
 * **Home:** tiles for your Home Assistant lights, switches, scenes and sensors; a tap switches one. **Choose** lists
   everything Home Assistant offers, with a tick on each tile (six at most). By voice: "add the kitchen light to the home
-  screen", "remove the fridge from the home screen". The choice is kept in `tiles.json`. The clock can show the weather:
-  off by default, `RAOUL_WEATHER=1` turns it on and tells open-meteo.com the home's position, rounded to about 10 km.
+  screen", "remove the fridge from the home screen". The choice is kept in `tiles.json`.
+* **Weather** (off by default; `RAOUL_WEATHER=1` in `raoul.env` turns it on): a line on the clock, and a forecast screen
+  (next 8 hours, 5 days) for 20 s when you tap that line or ask "what's the weather", "météo à Lyon", "weather in Tokyo".
+  "Set my location to Lille" changes the home city; without one, the server's position comes from its internet
+  address (ipwho.is). open-meteo.com is told a position rounded to about 10 km, and the names of cities you ask about.
+  The pictures live on the board's SD card, which the hub fills.
 * **Settings:** volume, brightness, turn the picture round, screen off, and power off (hold it; a touch or BOOT wakes
   an FNK0104B).
 
