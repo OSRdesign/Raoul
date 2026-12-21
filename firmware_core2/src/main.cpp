@@ -2,7 +2,8 @@
 // Frame, both directions: A5 5A <type> <len u32 LE> <payload>
 //   to host:   H hello, A mic audio (16 kHz s16 mono), B button (1 down, 0 up), I jpeg (always empty), X screenshot
 //   from host: P speaker audio, Q stop speaking, F face ("state\ttitle\ttext\ttop\tseconds\tdots"),
-//              G photo preview (u32 offset + RGB565), L led rgb, S snap, ? hello, X screenshot
+//              G photo preview (u32 offset + RGB565), L led rgb, S snap, ? hello, X screenshot,
+//              m the mic is off (1) or on (0), for the Freenove board's quick settings
 // The "button" is a finger anywhere on the screen or on the three circles under it.
 // Mic and speaker share a pin: Raoul cannot hear while it speaks, and sends silence meanwhile.
 #include <Arduino.h>
@@ -58,7 +59,8 @@ static void sendFrame(char type, const uint8_t *data, uint32_t len, int to = 0) 
   xSemaphoreGive(txLock);
 }
 
-// what the user asks for on the screens: "volume 60", "bright 80", "hear 2", "talk" (the mic on the home)
+// what the user asks for on the screens: "volume 60", "bright 80", "hear 2", "talk" (the mic on the home),
+// "mute" and "unmute" (the quick settings)
 static void uiSend(const char *text) { sendFrame('E', (const uint8_t *)text, strlen(text)); }
 
 static int loudness(const int16_t *pcm, int n) {  // 0..7, roughly logarithmic
@@ -157,7 +159,7 @@ static void pollButton() {
       int dx = x - x0, dy = y - y0;
       uiGesture(abs(dx) > abs(dy) ? (dx < 0 ? G_LEFT : G_RIGHT) : (dy < 0 ? G_UP : G_DOWN), x, y, fx, fy);
     } else if (!held) {
-      if (uiPage == PAGE_FACE) {  // a click: cancel, or half of the double-click that mutes
+      if (uiPage == PAGE_FACE && !uiShadeUp()) {  // a click: cancel, or half of the double-click that mutes
         uint8_t b = 1;
         sendFrame('B', &b, 1);
         b = 0;
@@ -168,6 +170,12 @@ static void pollButton() {
   }
   if (down && !talking) {
     moved |= abs(x - x0) > 30 || abs(y - y0) > 30;
+#ifdef RAOUL_FNK
+    static uint32_t dragged = 0;  // on the quick settings a moving finger is followed, a few times a second
+    static int dragX = -1;
+    if (moved && uiShadeUp() && x != dragX && millis() - dragged >= 50 && uxQueueMessagesWaiting(touchQueue) < 3)
+      dragged = millis(), dragX = x, uiGesture(G_DRAG, x, y, fx, fy);
+#endif
     bool talk = uiTalkPage();
 #ifdef RAOUL_FNK
     talk = talk && !uiEdge(fx, fy);  // a finger that comes down at an edge is a swipe on its way, not the button
@@ -366,6 +374,7 @@ static void handle(char type, uint8_t *buf, uint32_t len, int from) {
     case 'J': sdPlay((char *)buf, uiVolume, queueAudio); break;
 #ifdef RAOUL_FNK
     case 'n': notesCommand((char *)buf); break;  // "play last", "delete all": the voice notes on the card
+    case 'm': if (len) uiMuted = buf[0]; break;    // the hub's mic, for the quick settings
 #endif
     case 'L': break;  // the hub's LED colour: no LED on this board
     case 'S': sendFrame('I', nullptr, 0); break;  // no camera

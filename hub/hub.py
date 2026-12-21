@@ -608,6 +608,7 @@ class Hub:
         self.board.command = self.screen_command
         self.listed = []  # the session behind each row of the sessions screen
         self.shown, self.timed = None, 0.0  # the rows and the time the screen has
+        self.shown_mic = None  # whether the screen was told the mic is off
         self.ask_lock = threading.Lock()
         self.last_face = None
         self.last_busy = time.time()
@@ -1464,7 +1465,7 @@ class Hub:
 
     # ---- a touch board's other screens: clock, sessions, settings
     def greeted(self):
-        self.shown, self.timed, self.tiled = None, 0.0, None
+        self.shown, self.timed, self.tiled, self.shown_mic = None, 0.0, None, None
         self.send_settings()
         threading.Thread(target=self.sync_card, daemon=True).start()
 
@@ -1521,6 +1522,12 @@ class Hub:
         self.listed = listed[:16]
         return "\n".join(lines[:17])
 
+    def show_mic(self):
+        """The quick settings of a touch board show the mic: "m", 1 when it is off, sent when that changes."""
+        if self.muted != self.shown_mic:
+            self.board.send("m", bytes([self.muted]))
+            self.shown_mic = self.muted
+
     def screens(self):
         if not CORE2:
             return
@@ -1528,6 +1535,7 @@ class Hub:
         if now - self.timed > 600:
             self.timed = now
             self.board.send("N", struct.pack("<I", int(now + time.localtime(now).tm_gmtoff)))
+        self.show_mic()
         msg = self.overview()
         if msg != self.shown:
             self.board.send("O", msg.encode()[:4000])
@@ -1556,6 +1564,10 @@ class Hub:
     def screen_command(self, text):
         if text == "talk":
             return self.talk()
+        if text in ("mute", "unmute"):  # the mic toggle of the quick settings, as the double press does it
+            if self.muted != (text == "mute"):
+                self.set_muted(text == "mute")
+            return
         if text in ("record", "record stop"):
             return self.record_note(text == "record")
         what, _, value = text.partition(" ")

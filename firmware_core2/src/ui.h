@@ -215,7 +215,7 @@ static void uiLight();  // below the pages: it depends on which one is up
 static void uiLight() {
   int level = 40 + uiBright * 215 / 100;
   bool rest = !strcmp(look->state, "sleep") || !strcmp(look->state, "muted");
-  if (rest) level = max(40, level / 4);
+  if (rest && !uiShadeUp()) level = max(40, level / 4);  // the quick settings stay readable
   if (uiNightClock()) level = 20;
   if (uiDark) level = 0;
   I2cGuard g;  // not recursive: call uiLight() without the lock held

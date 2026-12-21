@@ -805,6 +805,18 @@ time.sleep(1.2)
 check("then answers like the wake word and listens without it", voice.said[-1] == "Yes?"
       and time.time() < tk.follow_until and any(f.startswith("speak:") for f in mic.faces())
       and mic.faces()[-1].startswith("turn:"))
+# the mic toggle of the quick settings, and what the screen is told of it
+told = lambda: [d for k, d in mic.sent if k == "m"]
+tk.show_mic()
+tk.screen_command("mute")
+tk.screen_command("mute")
+tk.show_mic()
+check("the mic toggle mutes, and the screen is told once", tk.muted and told() == [b"\x00", b"\x01"]
+      and mic.faces()[-1] == "muted:Mic off")
+tk.screen_command("unmute")
+tk.show_mic()
+tk.show_mic()
+check("the mic toggle unmutes, and the screen is told once", not tk.muted and told() == [b"\x00", b"\x01", b"\x00"])
 # the house on a touch board: tiles from Home Assistant, a tap that presses one, the weather in words
 import house
 calls = []
