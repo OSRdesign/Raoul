@@ -809,6 +809,8 @@ check("a weather request is understood", W.weather_command("What's the weather i
       and W.weather_command("m\u00e9t\u00e9o \u00e0 Lyon") == ("show", "lyon") and W.weather_command("quel temps fait-il") == ("show", ""))
 check("a new home city is understood", W.weather_command("set my location to Lille") == ("set", "lille")
       and W.weather_command("change ma ville pour Nantes") == ("set", "nantes"))
+check("what was really heard is understood", W.weather_command("Pour la m\u00e9t\u00e9o, param\u00e8tres ma position sur Carri\u00e8res-sur-Sc\u00e8ne.") == ("set", "carrieres sur scene")
+      and W.weather_command("\u00e0 jour la m\u00e9t\u00e9o.") == ("refresh", "") and W.weather_command("refresh the weather forecast") == ("refresh", ""))
 check("other talk is left alone", W.weather_command("turn on the light") is None and W.weather_command("what time is it") is None)
 check("an icon is its size and pixels", all(len(W.icon_file(k)) == 4 + 36 * 36 * 3 for k in W.ICONS))
 data = {"current": {"time": "2026-12-21T14:30", "temperature_2m": 7.2, "weather_code": 61, "is_day": 1},

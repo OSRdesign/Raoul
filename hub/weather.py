@@ -130,18 +130,21 @@ class Weather:
         return self.default
 
     def find(self, city, lang):
-        """(name, country, lat, lon) of the biggest place of that name, or None."""
-        found = get("https://geocoding-api.open-meteo.com/v1/search?count=1&name=%s&language=%s" % (urllib.parse.quote(city), lang))
-        for r in found.get("results", [])[:1]:
-            return r["name"], r.get("country", ""), r["latitude"], r["longitude"]
+        """(name, country, lat, lon) of the biggest place of that name, or None. A mis-heard end of the name is dropped."""
+        words = city.split()
+        for keep in range(len(words), 0, -1):
+            found = get("https://geocoding-api.open-meteo.com/v1/search?count=1&name=%s&language=%s"
+                        % (urllib.parse.quote(" ".join(words[:keep])), lang))
+            for r in found.get("results", [])[:1]:
+                return r["name"], r.get("country", ""), r["latitude"], r["longitude"]
 
     def remember(self, place):
         self.saved.write_text(json.dumps({"name": place[0], "country": place[1], "lat": place[2], "lon": place[3]}), encoding="utf-8")
 
     # ---- what
-    def forecast(self, place):
+    def forecast(self, place, fresh=False):
         key = (round(place[2], 1), round(place[3], 1))  # about 10 km: all that leaves the house
-        if key in self.now and time.time() - self.now[key][0] < 900:
+        if not fresh and key in self.now and time.time() - self.now[key][0] < 900:
             return self.now[key][1]
         url = ("https://api.open-meteo.com/v1/forecast?latitude=%.1f&longitude=%.1f&timezone=auto&forecast_days=6"
                "&current=temperature_2m,weather_code,is_day&hourly=temperature_2m,weather_code,is_day"
@@ -226,8 +229,12 @@ def _plain(text):
 
 SET = re.compile(r"(?:(?:set|change|move|update|put) (?:my )?(?:current )?(?:location|city|position|place)(?: to| as)?|"
                  r"my (?:location|city|position) is|i live in|"
-                 r"(?:change|mets|met|definis|regle|passe)(?: ma| la| mon)? (?:ville|position|localisation|lieu)(?: a| en| au| pour| sur)?|"
+                 r"(?:change|mets|met|definis|regle|passe|parametre|parametres|configure|configures|fixe|fixes)(?: ma| la| mon)? "
+                 r"(?:ville|position|localisation|lieu)(?: a| en| au| pour| sur)?|"
                  r"ma (?:ville|position) est|j'habite (?:a|en|au)) (.+)")
+REFRESH = re.compile(r"(?:(?:refresh|update|reload|renew) (?:the |my )?(?:weather|forecast)(?: forecast)?|"
+                     r"(?:mets|met|mettre|remets|actualise|actualiser|rafraichis|rafraichir|recharge) (?:a jour )?(?:la |les )?(?:meteo|previsions?)|"
+                     r"(?:mise )?a jour (?:de )?(?:la |les )?(?:meteo|previsions?))(?: (?:a|de|pour|en|au|sur|in|for) (.+))?")
 SHOW = re.compile(r"(?:(?:what's|what is|how's|how is|show me|give me|tell me|show|check) )?(?:the )?(?:weather|forecast)"
                   r"(?: like| today| now| please)*(?: (?:in|for|at|of))? ?(.*)|"
                   r"(?:(?:quelle est|donne moi|montre moi|dis moi|affiche) )?(?:la )?(?:meteo|prevision|previsions)(?: (?:du jour|aujourd'hui))?(?: (?:a|de|pour|en|au|sur|d'))? ?(.*)|"
@@ -236,11 +243,14 @@ SHOW = re.compile(r"(?:(?:what's|what is|how's|how is|show me|give me|tell me|sh
 
 def weather_command(text):
     """("set", city) to change the home city, ("show", city or "") for a forecast, or None."""
-    t = re.sub(r"^(?:(?:please|s'il te plait|raoul|bob|hey|ok|peux tu|can you|could you) )+", "", _plain(text))
+    t = re.sub(r"^(?:(?:please|s'il te plait|raoul|bob|hey|ok|peux tu|can you|could you|pour la meteo|for the weather|et) )+", "", _plain(text))
     t = re.sub(r"(?: (?:please|s'il te plait|aujourd'hui|today|now|maintenant|demain|tomorrow))+$", "", t)
     m = SET.fullmatch(t)
     if m:
         return "set", m.group(1).strip()
+    m = REFRESH.fullmatch(t) or (REFRESH.fullmatch("mets " + t) if t.startswith("a jour") else None)  # "a jour la meteo" is what is left of "mets a jour la meteo"
+    if m:
+        return "refresh", (m.group(1) or "").strip()
     m = SHOW.fullmatch(t)
     if m:
         return "show", next((g for g in m.groups() if g), "").strip()

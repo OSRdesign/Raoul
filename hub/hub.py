@@ -1330,25 +1330,29 @@ class Hub:
             return self.say("La météo est désactivée : mets RAOUL_WEATHER=1 dans raoul.env." if fr
                             else "The weather is off: put RAOUL_WEATHER=1 in raoul.env.", follow=False)
         try:
-            if what == "set":
+            if what == "set":  # the new home: remembered, then shown like any forecast
                 place = self.weather.find(city, lang)
                 if not place:
                     return self.say(f"Je ne trouve pas {city}." if fr else f"I can't find {city}.", follow=False)
                 self.weather.remember(place)
-                self.weather_at, self.tiled = 0.0, None
-                return self.say(f"D'accord, j'habite à {place[0]}, {place[1]}." if fr else f"Okay, home is {place[0]}, {place[1]}.", follow=False)
+                self.weather_at, self.weather_line = 0.0, ""
             home = self.weather.home()
-            place = self.weather.find(city, lang) if city else home
+            place = self.weather.find(city, lang) if city and what != "set" else home
             if not place:
                 return self.say(f"Je ne trouve pas {city}." if fr else f"I can't find {city}.", follow=False)
-            data = self.weather.forecast(place)
+            data = self.weather.forecast(place, fresh=what in ("set", "refresh"))
+            if what in ("set", "refresh"):  # the clock's line follows at once
+                self.weather_line, self.weather_at, self.tiled = self.weather.current_of(data, lang) if place == home else self.weather_line, time.time(), None
         except (OSError, ValueError, KeyError):
             return self.say("Je n'arrive pas à joindre la météo." if fr else "I can't reach the weather.", follow=False)
         fit = lambda s, most: screen_text(on_screen(" ".join(str(s).split()), lang))[:most]
         if CORE2:
             self.board.send("Z", self.weather.scene(place, data, lang, fit))
         if not show_only:
-            self.say(self.weather.sentence(place, data, lang, place != home), follow=False)
+            said = self.weather.sentence(place, data, lang, place != home)
+            if what == "set":
+                said = (f"D'accord, j'habite à {place[0]}. " if fr else f"Okay, home is {place[0]}. ") + said
+            self.say(said, follow=False)
 
     def edit_tiles(self, what, name):
         fr = self.voice.lang == "fr"
