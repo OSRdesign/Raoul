@@ -129,7 +129,7 @@ static PickView pickView[PICK_ROWS];
 static const int NOTE_ROWS = 4;
 struct NoteRowView { lv_obj_t *box, *dot, *text, *when, *secs, *play; };
 static NoteRowView noteRow[NOTE_ROWS];
-static lv_obj_t *notesCount, *notesEmpty, *noteBox, *noteWords, *noteWhenText, *noteFill, *noteNow, *noteLen, *noteBtn[3], *noteBtnText[3];
+static lv_obj_t *recBtn, *recBox, *recTime, *recStop, *notesCount, *notesEmpty, *noteBox, *noteWords, *noteWhenText, *noteFill, *noteNow, *noteLen, *noteBtn[3], *noteBtnText[3];
 #endif
 
 static lv_obj_t *panel(lv_obj_t *parent, int x, int y, int w, int h, uint32_t color, int radius = 8) {
@@ -266,7 +266,18 @@ static void pagesBegin() {
 #ifdef RAOUL_FNK
   p = pageBox[PAGE_NOTES];
   words(p, &font16, 0xEBEEF5, 10, 6, 100, "Notes");
-  notesCount = words(p, &font14, 0x8C94A5, 80, 8, 150, "");
+  notesCount = words(p, &font14, 0x8C94A5, 72, 8, 108, "");
+  recBtn = panel(p, 186, 3, 44, 22, 0x2D3442, 6);
+  panel(recBtn, 7, 6, 10, 10, 0xFF5A5A, 5);
+  words(recBtn, &font14, 0xEBEEF5, 20, 2, 24, "Rec");
+  recBox = panel(p, 8, 28, 304, 100, 0x181C24, 8);
+  panel(recBox, 20, 20, 16, 16, 0xFF5A5A, 8);
+  words(recBox, &font16, 0xEBEEF5, 46, 16, 200, "Recording");
+  recTime = words(recBox, &font24, 0xEBEEF5, 0, 50, 304, "0:00", LV_TEXT_ALIGN_CENTER);
+  recStop = panel(p, 100, 144, 120, 40, 0xFF5A5A, 10);
+  words(recStop, &font16, 0x07090D, 0, 10, 120, "Stop", LV_TEXT_ALIGN_CENTER);
+  show(recBox, false);
+  show(recStop, false);
   notesEmpty = words(p, &font14, 0x8C94A5, 20, 90, SCREEN_W - 40, "", LV_TEXT_ALIGN_CENTER);
   lv_label_set_long_mode(notesEmpty, LV_LABEL_LONG_WRAP);
   lv_obj_set_height(notesEmpty, 60);
@@ -284,7 +295,7 @@ static void pagesBegin() {
   noteWords = words(noteBox, &font16, 0xEBEEF5, 10, 6, 284, "");
   lv_label_set_long_mode(noteWords, LV_LABEL_LONG_WRAP);
   lv_obj_set_height(noteWords, 72);
-  noteWhenText = words(p, &font14, 0x8C94A5, 112, 8, 150, "", LV_TEXT_ALIGN_RIGHT);
+  noteWhenText = words(p, &font14, 0x8C94A5, 76, 8, 150, "", LV_TEXT_ALIGN_RIGHT);
   panel(noteBox, 10, 84, 284, 6, 0x2D3442, 3);
   noteFill = panel(noteBox, 10, 84, 1, 6, 0xDE7C5A, 3);
   noteNow = words(noteBox, &font14, 0x8C94A5, 10, 92, 60, "");
@@ -324,6 +335,7 @@ static void uiTurnTo(int page) {
   picking = false;
 #ifdef RAOUL_FNK
   if (page != PAGE_NOTES && noteOpened >= 0) noteClose();  // leaving the Notes: the sound stops
+  if (page != PAGE_NOTES && noteRecording) noteRecording = false, uiSend("record stop");
 #endif
   for (int i = 1; i < PAGES; i++) show(pageBox[i], i == page);
 }
@@ -377,7 +389,12 @@ static void tapped(const Touched &t) {
   }
 #ifdef RAOUL_FNK
   if (uiPage == PAGE_NOTES) {
-    if (noteOpened < 0) {
+    if (noteRecording) {  // any touch stops it
+      noteRecording = false;
+      uiSend("record stop");
+    } else if (noteOpened < 0 && t.y < 28) {
+      if (t.x >= 176 && t.x < 240 && sdOk) noteRecording = true, noteRecStart = millis(), uiSend("record");
+    } else if (noteOpened < 0) {
       int i = noteAt + (t.y - 28) / 45;
       if (t.y >= 28 && i < noteCount && i < noteAt + NOTE_ROWS) noteChain = false, notePlay(i);
     } else if (t.y >= 146 && t.y < 188) {
@@ -565,9 +582,18 @@ static void noteWhen(const Note &n, char *out, size_t size) {
 static void drawNotes() {
   bool one = noteOpened >= 0;
   char b[64];
+  show(recBtn, !one && !noteRecording && sdOk);
+  show(recBox, noteRecording);
+  show(recStop, noteRecording);
+  if (noteRecording) {
+    uint32_t s = (millis() - noteRecStart) / 1000;
+    snprintf(b, sizeof(b), "%u:%02u", (unsigned)(s / 60), (unsigned)(s % 60));
+    say(recTime, b);
+    one = false;
+  }
   show(noteBox, one);
   show(noteWhenText, one);
-  show(notesCount, !one);
+  show(notesCount, !one && !noteRecording);
   for (int i = 0; i < 3; i++) show(noteBtn[i], one);
   if (one) {
     const Note &n = notes[noteOpened];
@@ -584,15 +610,16 @@ static void drawNotes() {
     say(noteBtnText[1], uiFrench ? "Effacer" : "Delete");
     say(noteBtnText[2], uiFrench ? "Retour" : "Back");
   } else {
-    snprintf(b, sizeof(b), uiFrench ? "%d note%s · %d à écouter" : "%d note%s · %d new", noteCount, noteCount == 1 ? "" : "s", noteNew);
+    if (noteNew) snprintf(b, sizeof(b), uiFrench ? "%d nouv." : "%d new", noteNew);
+    else snprintf(b, sizeof(b), "%d note%s", noteCount, noteCount == 1 ? "" : "s");
     say(notesCount, noteCount ? b : "");
-    say(notesEmpty, noteCount ? "" : !sdOk ? (uiFrench ? "Pas de carte SD." : "No SD card.")
+    say(notesEmpty, noteCount || noteRecording ? "" : !sdOk ? (uiFrench ? "Pas de carte SD." : "No SD card.")
                                          : uiFrench ? "Aucune note. Dis : « prends une note »." : "No notes. Say: \"take a note\".");
   }
   for (int i = 0; i < NOTE_ROWS; i++) {
     NoteRowView &v = noteRow[i];
     int at = noteAt + i;
-    show(v.box, !one && at < noteCount);
+    show(v.box, !one && !noteRecording && at < noteCount);
     if (one || at >= noteCount) continue;
     const Note &n = notes[at];
     show(v.dot, n.fresh);

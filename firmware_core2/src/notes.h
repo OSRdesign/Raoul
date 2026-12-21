@@ -13,6 +13,8 @@ static int noteOpened = -1;      // the note on screen, or none
 static int noteAt = 0;           // the first row of the list
 static File noteFile;            // the sound being played
 static bool notePlaying = false, noteChain = false;  // chain: go on to the next note not heard yet
+static bool noteRecording = false;  // the Rec button was tapped: the hub is listening until Stop
+static uint32_t noteRecStart = 0;
 
 static size_t soundQueued();  // main.cpp: what waits to be played
 static void soundStop();      // main.cpp: drop it
@@ -130,6 +132,7 @@ static int noteHeard() {
 static void notesCommand(const char *cmd) {
   if (noteDirty) notesScan();
   int n = noteCount;
+  if (!strcmp(cmd, "rec done")) return void(noteRecording = false);  // the hub has what it needed
   if (!strcmp(cmd, "stop")) return noteClose();
   if (!strcmp(cmd, "delete all")) {
     noteClose();
@@ -161,6 +164,10 @@ static void notesCommand(const char *cmd) {
 // once per loop: the sound goes to the speaker half a second ahead, so a pause or a Back is heard at once
 static void notesTick() {
   if (noteDirty) notesScan();
+  if (noteRecording) {
+    uiActive = millis();
+    if (millis() - noteRecStart > 70000) noteRecording = false;  // the hub stops at a minute; this is for a hub that went away
+  }
   if (!notePlaying || !noteFile) return;
   uiActive = millis();  // a note being heard keeps the screen on
   if (soundQueued() > 12000) return;

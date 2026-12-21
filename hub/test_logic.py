@@ -891,6 +891,25 @@ nb.sent.clear()
 nh.take_note("one more", b"\0\0" * 16000)
 time.sleep(0.2)
 check("a full card takes no more", not any(k == "D" for k, _ in nb.sent))
+# the Rec button of the Notes page
+nb.sent.clear()
+nh.record_note(True)
+check("a full card does not start a recording and tells the board", nh.manual is None and ("n", b"rec done") in nb.sent)
+nb.status = "raoul 3 sd=7453 sdl=4 snd= ico= notes=3/0"
+nb.sent.clear()
+nh.record_note(True)
+check("the Rec button starts a recording by hand", isinstance(nh.manual, bytearray) and not nh.manual_stop.is_set())
+nh.record_note(False)
+check("Stop asks the listener to end it", nh.manual_stop.is_set())
+voice.text = "remember the eggs"
+nh.manual = None
+nh.recorded(b"\0\0" * 32000)
+check("a recording is written down, kept, and the board told it is done",
+      ("n", b"rec done") in nb.sent and any(k == "D" and d[1:7] == b"notet/" and d.endswith(b"1remember the eggs") for k, d in nb.sent))
+nb.sent.clear()
+voice.text = " "
+nh.recorded(b"\0\0" * 32000)
+check("a recording with no words is not kept", not any(k == "D" for k, _ in nb.sent))
 print("FAILED:" if failures else "all passed", failures or "")
 hub.quit.set()
 sys.exit(1 if failures else 0)

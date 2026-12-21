@@ -594,6 +594,8 @@ class Hub:
         self.muted = False
         self.volume = 1.0
         self.card_lock = threading.Lock()
+        self.manual = None  # the sound of a note recorded with the Rec button on the Notes page, until Stop
+        self.manual_stop = threading.Event()
         self.note_until = 0.0  # after "take a note" alone: the next thing said is the note
         self.house = house.House() if CORE2 and (HERE / "ha.json").exists() else None
         self.weather = weather.Weather() if CORE2 and os.environ.get("RAOUL_WEATHER") == "1" else None
@@ -1552,6 +1554,8 @@ class Hub:
                 self.board.send("M", "\n".join(rows).encode()[:6000])
 
     def screen_command(self, text):
+        if text in ("record", "record stop"):
+            return self.record_note(text == "record")
         what, _, value = text.partition(" ")
         if not value.isdigit():
             return
@@ -1625,6 +1629,30 @@ class Hub:
                     self.board.send("n", b"delete all")
                     self.tell("All the notes are deleted.", "Toutes les notes sont effacées.")
             threading.Thread(target=confirm, daemon=True).start()
+
+    def record_note(self, start):
+        """The Rec button of the Notes page: everything the mic hears until Stop (or a minute) is the note."""
+        if not start:
+            return self.manual_stop.set()
+        status = self.notes_status()
+        if status is None or self.manual is not None:
+            return
+        if status[0] >= voicenotes.MAX_NOTES:
+            self.board.send("n", b"rec done")
+            return self.tell("The notes are full. Delete some first.", "Les notes sont pleines. Efface-en d'abord.")
+        self.hush()
+        self.manual_stop.clear()
+        self.manual = bytearray()
+
+    def recorded(self, pcm):
+        """Off the thread that listens: write the recording down and keep it."""
+        self.board.send("n", b"rec done")
+        if len(pcm) < RATE:  # under half a second
+            return
+        words = " ".join(self.voice.transcribe(pcm).split())
+        if not re.search(r"\w", words):
+            return self.show_for(3, "card_info", "Rien compris" if self.voice.lang == "fr" else "Nothing heard", "")
+        self.store_note(words, pcm)
 
     def take_note(self, words, pcm, whole=False):
         words = " ".join(str(words).split())
@@ -1782,6 +1810,12 @@ class Hub:
                 try:
                     chunk = self.board.audio.get(timeout=0.05)
                 except queue.Empty:
+                    continue
+                if self.manual is not None:  # recording a note by hand: all of it, until Stop
+                    self.manual += chunk
+                    if self.manual_stop.is_set() or len(self.manual) >= voicenotes.MAX_SECONDS * 2 * RATE or lost:
+                        sound, self.manual = bytes(self.manual), None
+                        threading.Thread(target=self.recorded, args=(sound,), daemon=True).start()
                     continue
                 if button.down_at and not self.ask and not self.muted:
                     clip += chunk
@@ -1959,6 +1993,12 @@ def make_handler(hub, token):
                     path = HERE / ("screen-core2.png" if CORE2 else "screen.png")
                     Image.fromarray(rgb).save(path)
                     return self.reply({"path": str(path)})
+                if self.path == "/note":  # play or stop a voice note on the board (deleting stays by voice)
+                    cmd = str(a.get("cmd", ""))
+                    if not re.fullmatch(r"stop|play (last|new|\d{1,2})", cmd):
+                        return self.reply({"error": "stop, or play last | new | N"}, 400)
+                    hub.board.send("n", cmd.encode())
+                    return self.reply({"ok": True})
                 if self.path == "/status":
                     now = time.time()
                     link = hub.board.link
