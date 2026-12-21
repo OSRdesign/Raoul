@@ -13,7 +13,7 @@ enum Page { PAGE_FACE, PAGE_CLOCK, PAGE_SESSIONS, PAGE_HOME,
 #ifdef RAOUL_FNK
             PAGE_NOTES,   // voice notes kept on the SD card
             PAGE_LAUNCH,  // the home: Raoul, the time and the apps (launch.h)
-            PAGE_ALARMS,  // the Clock app, for alarms and timers: a placeholder for now (launch.h)
+            PAGE_ALARMS,  // the Clock app: alarms, timers, a stopwatch (clock.h)
 #endif
             PAGE_SETTINGS, PAGES };
 // G_HOME, G_BACK and G_SHADE are swipes that start at an edge of the screen; G_DRAG, a finger still moving over the
@@ -48,12 +48,15 @@ static void uiGesture(uint8_t kind, int x, int y, int x0 = -1, int y0 = -1) {
 static volatile bool shadeOpen = false;  // the quick settings are down (shade.h): every touch is theirs
 static bool uiMuted = false;             // the hub's mic is off, as it last said (frame 'm')
 static bool uiShadeUp() { return shadeOpen; }
+static volatile bool clockRinging = false;  // an alarm or a timer rings (clock.h): over everything, every touch is its own
+static bool uiRingUp() { return clockRinging; }
 #else
 static bool uiShadeUp() { return false; }
+static bool uiRingUp() { return false; }
 #endif
 
 static bool sceneUp();
-static bool uiTalkPage() { return !sceneUp() && !uiShadeUp() && (uiPage == PAGE_FACE || uiPage == PAGE_CLOCK); }
+static bool uiTalkPage() { return !sceneUp() && !uiShadeUp() && !uiRingUp() && (uiPage == PAGE_FACE || uiPage == PAGE_CLOCK); }
 
 // ---- what the hub tells
 struct Row { uint8_t depth; char state[10], name[28], act[52]; uint32_t since; };
@@ -279,6 +282,7 @@ static void timeText(char *hm, char *date, size_t n) {
 #ifdef RAOUL_FNK
 #include "launch.h"
 #include "shade.h"
+#include "clock.h"
 #endif
 
 static void pagesBegin() {
@@ -420,11 +424,16 @@ static void pagesBegin() {
 #ifdef RAOUL_FNK
   launchBegin();
   shadeBegin();  // over every page, under the question and the scenes
+  clockBegin();  // the alarms from the store; the ring, over everything
   notesScan();
 #endif
 }
 
 static void uiTurnTo(int page) {
+#ifdef RAOUL_FNK
+  if (uiPage == PAGE_ALARMS && page != PAGE_ALARMS) clockLeave();  // the editor saved, the page emptied
+  else if (uiPage != PAGE_ALARMS && page == PAGE_ALARMS) clockEnter();
+#endif
   uiPage = page;
   picking = false;
 #ifdef RAOUL_FNK
@@ -437,11 +446,13 @@ static void uiTurnTo(int page) {
 
 #ifdef RAOUL_FNK
 // Home (up from the bottom edge) leaves whatever is open. Back (right from the left edge) first closes what is open
-// inside the page: a note, the recording, the Choose list. On the home itself both go to its first page.
+// inside the page: a note, the recording, the Choose list, the alarm editor, the timer picker. On the home itself
+// both go to its first page.
 static void uiBack(bool home) {
   if (uiPage == PAGE_LAUNCH) launchAt = 0;
   else if (!home && uiPage == PAGE_NOTES && noteRecording) noteRecording = false, uiSend("record stop");
   else if (!home && uiPage == PAGE_NOTES && noteOpened >= 0) noteClose();
+  else if (!home && uiPage == PAGE_ALARMS && clockInner()) clockBackInner();
   else if (!home && picking) picking = false;
   else uiTurnTo(PAGE_LAUNCH);
 }
@@ -482,7 +493,8 @@ static bool uiNightClock() {
 static void tapped(const Touched &t) {
 #ifdef RAOUL_FNK
   if (uiPage == PAGE_LAUNCH) return launchTapped(t);
-  if (uiPage == PAGE_ALARMS || uiPage == PAGE_FACE) return;  // nothing to touch there (the face has the glass as its button)
+  if (uiPage == PAGE_ALARMS) return clockTapped(t);
+  if (uiPage == PAGE_FACE) return;  // nothing to touch there (the face has the glass as its button)
 #endif
   if (uiPage == PAGE_CLOCK && *weather && t.y >= 140 && t.y < 172) return uiSend("forecast 1");  // the weather line
   if (uiPage == PAGE_CLOCK) return uiTurnTo(PAGE_FACE);
@@ -588,6 +600,17 @@ static void gestures() {
   Touched t;
   while (xQueueReceive(touchQueue, &t, 0)) {
     uiWake();
+#ifdef RAOUL_FNK
+    if (alertEating && millis() - alertEating < 3000) {  // the finger that slid the ring away: until it lifts
+      if (t.kind != G_DRAG) alertEating = 0;
+      continue;
+    }
+    alertEating = 0;
+    if (clockRinging) {  // the ring is over everything: nothing under it hears the touch
+      alertTouched(t);
+      continue;
+    }
+#endif
     if (sceneUp()) {  // a touch closes what Raoul put up, and does nothing else
       sceneHide();
       continue;
@@ -618,6 +641,7 @@ static void gestures() {
 #ifdef RAOUL_FNK
     else if (t.kind == G_UP && uiPage == PAGE_NOTES && noteOpened < 0) noteAt = min(noteAt + 1, max(noteCount - NOTE_ROWS, 0));
     else if (t.kind == G_DOWN && uiPage == PAGE_NOTES && noteOpened < 0) noteAt = max(noteAt - 1, 0);
+    else if ((t.kind == G_UP || t.kind == G_DOWN) && uiPage == PAGE_ALARMS) clockScroll(t.kind == G_UP ? 1 : -1);
 #endif
     else if (t.kind == G_TAP) tapped(t);
     else if (t.kind == G_LONG && uiPage == PAGE_SETTINGS && t.x >= 216 && t.y >= SET_TILE_Y && t.y < SET_TILE_Y + SET_TILE_H + 2) powerOff();
@@ -826,6 +850,9 @@ static void pagesTick(bool hidden) {
   static uint32_t last = 0;
   static uint8_t drawn = PAGE_FACE;
   gestures();
+#ifdef RAOUL_FNK
+  clockTick();  // the alarms, the timers and the ring do not wait for the page
+#endif
   if (sceneUp() && millis() > sceneUntil) sceneHide();
 #ifdef RAOUL_FNK
   // after a while of quiet the home comes back, on its first page
@@ -860,7 +887,7 @@ static void pagesTick(bool hidden) {
 #ifdef RAOUL_FNK
   else if (uiPage == PAGE_NOTES) drawNotes();
   else if (uiPage == PAGE_LAUNCH) drawLaunch();
-  else if (uiPage == PAGE_ALARMS) drawAlarms();
+  else if (uiPage == PAGE_ALARMS) drawClockApp();
 #endif
   else if (uiPage == PAGE_HOME) {
     for (int i = 0; i < saidCount; i++) say(said[i].label, uiFrench ? said[i].fr : said[i].en);

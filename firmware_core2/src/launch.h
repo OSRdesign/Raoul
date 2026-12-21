@@ -6,6 +6,7 @@
 
 static void uiTurnTo(int page);
 static bool uiNight();
+static uint32_t clockChip(char *out, size_t n, int width);  // clock.h: what the chip says, and in which colour
 
 static const int LAUNCH_PAGES = 2, LAUNCH_ICONS = 4;  // apps per page, in one row
 static const int CARD_X = 12, CARD_Y = 22, CARD_W = 104, CARD_H = 110, MASCOT_PX = 64;
@@ -27,7 +28,6 @@ static const LaunchApp LAUNCH_APPS[APP_COUNT] = {
 static int launchAt = 0;  // the page of the home on screen
 static lv_obj_t *launchGroup[LAUNCH_PAGES], *launchDot[LAUNCH_PAGES], *appName[APP_COUNT];
 static lv_obj_t *homeMascot, *homeMood, *homeClock, *homeDate, *chipText, *notesBadge, *notesBadgeText, *gestureBar;
-static lv_obj_t *alarmsTitle, *alarmsText;
 
 // LVGL keeps the pointers: the points are static. The icons are 44 px, their middle at 22.
 static const lv_point_t SUN_RAYS[4][2] = {{{22, 9}, {22, 35}}, {{9, 22}, {35, 22}}, {{13, 13}, {31, 31}}, {{31, 13}, {13, 31}}};
@@ -116,11 +116,6 @@ static void launchBegin() {
   micGlyph(orb, ORB_PX / 2, ORB_PX / 2 - 1, false, 0x14245A);
   show(launchGroup[1], false);
 
-  // the Clock app, for now: a later change puts the alarms and the timers here
-  p = pageBox[PAGE_ALARMS];
-  alarmsTitle = words(p, &font16, 0xEBEEF5, 10, 6, 150, "");
-  alarmsText = words(p, &font16, 0x8C94A5, 0, 110, SCREEN_W, "", LV_TEXT_ALIGN_CENTER);
-
   // the bar that says "swipe up from here", on top of every screen with the signal and the battery
   gestureBar = panel(lv_layer_top(), SCREEN_W / 2 - 28, SCREEN_H - 4, 56, 3, 0xC8CCD8, 2);
   lv_obj_set_style_bg_opa(gestureBar, LV_OPA_80, 0);
@@ -167,16 +162,11 @@ static void drawLaunch() {
   reveal(homeMascot, !night);
   say(homeMood, moodWords());
 
-  char b[48];
-  uint32_t now = uiNow();
-  if (now && timerDue > now) {
-    uint32_t left = timerDue - now;
-    snprintf(b, sizeof(b), "%u:%02u · %s", (unsigned)(left / 60), (unsigned)(left % 60),
-             *timerLabel ? timerLabel : uiFrench ? "Minuteur" : "Timer");
-  } else {
-    strlcpy(b, uiFrench ? "Pas d'alarme" : "No alarm", sizeof(b));
-  }
+  char b[64];
+  static uint32_t chipColor = 0;
+  uint32_t color = clockChip(b, sizeof(b), INFO_W - 48);  // the next alarm and the soonest timer, the board's or the hub's
   say(chipText, b);
+  if (color != chipColor) chipColor = color, lv_obj_set_style_text_color(chipText, lv_color_hex(color), 0);
 
   reveal(notesBadge, noteNew > 0);
   snprintf(b, sizeof(b), noteNew > 9 ? "9+" : "%d", noteNew);
@@ -200,9 +190,4 @@ static void launchTapped(const Touched &t) {
   if (cell >= LAUNCH_ICONS || app >= APP_COUNT) return;
   if (LAUNCH_APPS[app].page < 0) return uiSend("forecast 1");
   uiTurnTo(LAUNCH_APPS[app].page);
-}
-
-static void drawAlarms() {
-  say(alarmsTitle, uiFrench ? "Horloge" : "Clock");
-  say(alarmsText, uiFrench ? "Alarmes et minuteurs : bientôt" : "Alarms and timers: coming");
 }

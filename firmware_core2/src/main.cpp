@@ -101,9 +101,10 @@ static void pollButton() {
     static uint32_t id = 0;
     static int began = -1;  // which button the finger came down on: 1 allow, 0 deny, -1 neither
     static bool was = true;
+    bool ringing = uiRingUp();  // an alarm rings over the question: the glass is the ring's, and no finger on it then answers
     int over = !now || y < ASK_Y || y >= SCREEN_H ? -1 : x >= ASK_ALLOW_X0 ? (askMayAllow ? 1 : -1) : x < ASK_DENY_X1 ? 0 : -1;
     if (id != askId) id = askId, began = -1, was = true;
-    if (millis() - askSince < 800) was = true, began = -1;  // a finger already there does not count
+    if (ringing || millis() - askSince < 800) was = true, began = -1;  // a finger already there does not count
     else {
       static int last = -1;
       if (now && !was) began = over;
@@ -117,13 +118,15 @@ static void pollButton() {
       }
       was = now;
     }
-    if (down) {  // a press that was under way is over, as far as the hub knows
-      down = 0;
-      uint8_t b = 0;
-      sendFrame('B', &b, 1);
+    if (!ringing) {
+      if (down) {  // a press that was under way is over, as far as the hub knows
+        down = 0;
+        uint8_t b = 0;
+        sendFrame('B', &b, 1);
+      }
+      swallow = now;
+      return;
     }
-    swallow = now;
-    return;
   }
   if (swallow) {  // the finger that answered must lift before the glass is the button again
     swallow = now;
@@ -159,7 +162,7 @@ static void pollButton() {
       int dx = x - x0, dy = y - y0;
       uiGesture(abs(dx) > abs(dy) ? (dx < 0 ? G_LEFT : G_RIGHT) : (dy < 0 ? G_UP : G_DOWN), x, y, fx, fy);
     } else if (!held) {
-      if (uiPage == PAGE_FACE && !uiShadeUp()) {  // a click: cancel, or half of the double-click that mutes
+      if (uiPage == PAGE_FACE && !uiShadeUp() && !uiRingUp()) {  // a click: cancel, or half of the double-click that mutes
         uint8_t b = 1;
         sendFrame('B', &b, 1);
         b = 0;
@@ -171,9 +174,9 @@ static void pollButton() {
   if (down && !talking) {
     moved |= abs(x - x0) > 30 || abs(y - y0) > 30;
 #ifdef RAOUL_FNK
-    static uint32_t dragged = 0;  // on the quick settings a moving finger is followed, a few times a second
+    static uint32_t dragged = 0;  // on the quick settings and the ring's knob a moving finger is followed, a few times a second
     static int dragX = -1;
-    if (moved && uiShadeUp() && x != dragX && millis() - dragged >= 50 && uxQueueMessagesWaiting(touchQueue) < 3)
+    if (moved && (uiShadeUp() || uiRingUp()) && x != dragX && millis() - dragged >= 50 && uxQueueMessagesWaiting(touchQueue) < 3)
       dragged = millis(), dragX = x, uiGesture(G_DRAG, x, y, fx, fy);
 #endif
     bool talk = uiTalkPage();

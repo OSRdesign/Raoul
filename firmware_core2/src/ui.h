@@ -218,6 +218,7 @@ static void uiLight() {
   if (rest && !uiShadeUp()) level = max(40, level / 4);  // the quick settings stay readable
   if (uiNightClock()) level = 20;
   if (uiDark) level = 0;
+  if (uiRingUp()) level = 40 + uiBright * 215 / 100;  // an alarm ringing is seen, at night and on a screen put out too
   I2cGuard g;  // not recursive: call uiLight() without the lock held
   M5.Display.setBrightness(level);
 }
