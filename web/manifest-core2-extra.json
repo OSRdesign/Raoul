@@ -1,0 +1,16 @@
+{
+  "name": "Raoul, M5Stack Core2 extra",
+  "version": "0.7.0",
+  "new_install_prompt_erase": true,
+  "builds": [
+    {
+      "chipFamily": "ESP32",
+      "parts": [
+        {
+          "path": "firmware/core2-extra.bin",
+          "offset": 0
+        }
+      ]
+    }
+  ]
+}
