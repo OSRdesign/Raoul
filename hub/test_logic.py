@@ -945,6 +945,66 @@ card = WB.Card.decode(dh.board.sent[0][1]) if dh.board.sent else None
 check("/board: a card from JSON, and what was changed in it said back",
       card is not None and card.header == "Shopping" and card.id == 7 == r["id"] and len(card.blocks) == 1
       and [k for k, _ in dh.board.sent] == ["W"] and any("image" in n for n in r["notes"]))
+# pictures the brain asks for: fetched by the hub (a fake network here) before the card goes, then sent as pieces
+import functools
+import webimage
+import test_webimage as TW
+net = TW.Net({"pics.example.org": [TW.PUBLIC], "inside.example.org": ["192.168.1.2"]},
+             {("pics.example.org", "/cat.png"): TW.image_page(TW.png((600, 400), (90, 200, 90))),
+              ("pics.example.org", "/page.html"): TW.image_page(b"<html></html>", "text/html"),
+              ("pics.example.org", "/slow.png"): lambda: time.sleep(3)})
+kept_fetch, kept_photos = dh.fetch_images, dh.photo_dir
+dh.fetch_images = functools.partial(webimage.fetch_all, resolver=net.resolve, transport=net.transport,
+                                    log=lambda *a, **k: None)
+dh.photo_dir = pathlib.Path(tempfile.mkdtemp())
+try:
+    dh.board.sent.clear()
+    r = call("/board", card={"title": "Cats", "id": 40, "blocks": [
+        {"type": "title", "text": "Cats"}, {"type": "image", "url": "https://pics.example.org/cat.png", "caption": "A cat"},
+        {"type": "image", "url": "https://inside.example.org/router.png"},
+        {"type": "chart", "kind": "bar", "labels": ["a", "b"], "values": [1, 2], "title": "Two"}]})
+    began = time.time()
+    while len(dh.board.sent) < 1 + 19 + 18 and time.time() - began < 10:  # the card, then 240x160 and 300x120
+        time.sleep(0.01)
+    sent = list(dh.board.sent)
+    card = WB.Card.decode(sent[0][1]) if sent else None
+    kinds = card and [(b["type"], b.get("w"), b.get("h"), b.get("caption")) for b in card.blocks]
+    check("/board: a web picture is fetched and fitted before its card, a chart drawn; refused ones are noted",
+          kinds == [("title", None, None, None), ("image", 240, 160, "A cat"), ("image", 300, 120, "Two")]
+          and "block 3 (image): image not shown: not a public https address" in r["notes"]
+          and r["notes"] == ["block 3 (image): image not shown: not a public https address"]
+          and [k for k, _ in sent[1:]] == ["w"] * (len(sent) - 1) and {d[2] for k, d in sent[1:]} == {0, 1}
+          and net.lookups == ["pics.example.org", "inside.example.org"])
+    time.sleep(0.3)
+    dh.board.sent.clear()
+    r = call("/board", card={"title": "Desk", "blocks": [{"type": "text", "text": "words"}, {"type": "photo"}]})
+    check("/board: a photo block with no photo taken yet says so", r["notes"] == ["block 2 (photo): image not shown: no photo yet"]
+          and [k for k, _ in dh.board.sent] == ["W"])
+    from PIL import Image
+    Image.new("RGB", (800, 600), (200, 30, 30)).save(dh.photo_dir / "20260101-120000.jpg")
+    Image.new("RGB", (800, 600), (30, 30, 200)).save(dh.photo_dir / "20260102-120000.jpg")
+    (dh.photo_dir / "zzz-not-a-shot.jpg").write_bytes(b"junk")
+    dh.board.sent.clear()
+    r = call("/board", card={"title": "Desk", "blocks": [{"type": "photo", "caption": "Just now"},
+                                                         {"type": "image", "url": "https://pics.example.org/page.html"}]})
+    card = WB.Card.decode(dh.board.sent[0][1]) if dh.board.sent else None
+    check("/board: a photo block shows the latest shot; a link to a page is not an image",
+          card is not None and card.blocks == [{"type": "image", "slot": 0, "w": 213, "h": 160, "caption": "Just now"}]
+          and r["notes"] == ["block 2 (image): image not shown: not an image"])
+    time.sleep(1)  # its pieces go out
+    first = next((d for k, d in dh.board.sent if k == "w"), b"")
+    check("/board: ... and it is the latest one (blue, not the older red)", len(first) > 12 and (first[11] >> 3) < (first[12] & 31))
+    dh.fetch_images = functools.partial(webimage.fetch_all, timeout=0.5, resolver=net.resolve,
+                                        transport=net.transport, log=lambda *a, **k: None)
+    dh.board.sent.clear()
+    began = time.time()
+    r = call("/board", card={"title": "Slow", "blocks": [{"type": "text", "text": "words"},
+                                                         {"type": "image", "url": "https://pics.example.org/slow.png"}]})
+    took = time.time() - began
+    check("/board: a picture that does not come in time is dropped, the card goes anyway, soon after the deadline",
+          took < 2 and [k for k, _ in dh.board.sent] == ["W"] and r["notes"] == ["block 2 (image): image not shown: timed out"])
+finally:
+    dh.fetch_images, dh.photo_dir = kept_fetch, kept_photos
 
 
 def board_refused(token="t", **body):
@@ -986,17 +1046,19 @@ check("the board tool is listed: title and blocks required, at most 40 blocks, a
       tool is not None and schema["required"] == ["title", "blocks"] and set(schema["properties"]) == {"title", "id", "blocks"}
       and schema["properties"]["blocks"]["maxItems"] == WB.MAX_BLOCKS and item["required"] == ["type"]
       and item["properties"]["tone"]["enum"] == list(WB.TONES))
-check("its block fields are exactly those Card.from_json reads, and no image block",
+check("its block fields are exactly those Card.from_json reads; pictures by link, chart or photo, never pixels",
       tool is not None and set(item["properties"]["type"]["enum"]) == set(WB.Card.FIELDS)
       and set(item["properties"]) == {"type"} | {f for fs in WB.Card.FIELDS.values() for f in fs}
-      and "image" not in item["properties"]["type"]["enum"])
+      and {"image", "chart", "photo"} <= set(item["properties"]["type"]["enum"])
+      and not {"w", "h", "slot", "data", "path", "pixels", "file"} & set(item["properties"]))
 desc = tool["description"] if tool else ""
 example = json.loads(desc.split("Example: ", 1)[1]) if "Example: " in desc else None
 shown = WB.Card.from_json(example) if example else None
 check("the example in its description is a whole card, nothing trimmed",
       shown is not None and shown.encode() and shown.notes == [] and len(shown.blocks) == len(example["blocks"])
       and shown.blocks[0]["type"] == "title" and any(b["type"] == "table" and b["hi"] == 0 for b in shown.blocks)
-      and all(w in desc for w in ("320 px", "say", "one-fact", "40 blocks", "12 rows", "20 items", "emoji", "id")))
+      and all(w in desc for w in ("320 px", "say", "one-fact", "40 blocks", "12 rows", "20 items", "emoji", "id",
+                                  "https", "upload.wikimedia.org", "at most 3", "chart", "why a picture")))
 kept_port, kept_state = os.environ.get("RAOUL_PORT"), M.STATE
 token_dir = pathlib.Path(tempfile.mkdtemp())
 (token_dir / "token").write_text("t")
@@ -1016,8 +1078,9 @@ try:
                                                          {"type": "list", "items": [str(i) for i in range(25)]},
                                                          {"type": "image", "url": "http://example.com/x.png"}]})[0]["text"]
     sent_card = WB.Card.decode(dh.board.sent[0][1]) if dh.board.sent else None
-    check("board tool: what the hub trimmed is said back; an icon that is a path and an image are left out",
-          said.startswith("shown (trimmed: ") and "more than 20" in said and "icon" in said and "image" in said
+    check("board tool: what the hub trimmed is said back, why a picture is not shown first; an icon that is a path "
+          "and an http image are left out",
+          said.startswith("shown (trimmed: block 3 (image): image not shown: not a public https address; ") and "more than 20" in said and "icon" in said and "image" in said
           and sent_card is not None and sent_card.blocks[0]["icon"] == "" and len(sent_card.blocks[1]["items"]) == 20
           and len(sent_card.blocks) == 2)
     H.CORE2 = False
@@ -1226,6 +1289,8 @@ check("a recording with no words says so", [d for k, d in nb.sent if k == "D" an
 # the whiteboard's toolbox: cards, their bytes, their previews (test_whiteboard.py runs alone too)
 import test_whiteboard
 test_whiteboard.run(check)
+# the web pictures' guards (test_webimage.py runs alone too)
+TW.run(check)
 print("FAILED:" if failures else "all passed", failures or "")
 hub.quit.set()
 sys.exit(1 if failures else 0)

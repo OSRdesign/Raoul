@@ -23,6 +23,7 @@ import house
 import weather
 import sounds
 import voicenotes
+import webimage
 import whiteboard
 import wifilink
 
@@ -603,6 +604,8 @@ class Hub:
         self.card_lock = threading.Lock()
         self.board_lock = threading.Lock()  # a whiteboard card's frame, or one piece of its pictures
         self.board_turns = {}  # whiteboard card id -> how many times it was sent: an older send's pictures stop
+        self.fetch_images = webimage.fetch_all  # a card's web pictures (tests give it a fake network)
+        self.photo_dir = HERE / "shots"  # where see() keeps its photos (both hubs): a photo block shows the latest
         self.manual = None  # the sound of a note recorded with the Rec button on the Notes page, until Stop
         self.manual_stop = threading.Event()
         self.note_until = 0.0  # after "take a note" alone: the next thing said is the note
@@ -1531,6 +1534,33 @@ class Hub:
               f"{len(card.notes)} notes {time.strftime('%H:%M:%S')}", flush=True)
         return {"id": card.id, "bytes": len(frame), "notes": list(card.notes)}
 
+    def card_pictures(self, card):
+        """The pictures a card from the brain asks for, made image blocks before the card is sent (it needs their
+        sizes): its web links fetched by webimage, all at once within webimage.DEADLINE (about 8 s, so the
+        answer to POST /board may wait that long), and the camera's latest photo. One that cannot be had is
+        left out, with a note that says why."""
+        waiting = card.waiting()
+        web = [b for b in waiting if b["source"] == "web"]
+        got = self.fetch_images([b["url"] for b in web]) if web else []
+        for b, (im, why) in zip(web, got):
+            card.resolve(b, im, why)
+        for b in waiting:
+            if b["source"] == "photo":
+                card.resolve(b, *self.latest_photo())
+
+    def latest_photo(self):
+        """(the latest photo see() took, fitted to a card's picture, None) or (None, why not)."""
+        try:
+            shots = sorted(p for p in self.photo_dir.glob("*.jpg") if re.fullmatch(r"\d{8}-\d{6}\.jpg", p.name))
+        except OSError:
+            shots = []
+        if not shots:
+            return None, "no photo yet"
+        try:
+            return webimage.picture(shots[-1].read_bytes()), None
+        except (OSError, webimage.Refused):
+            return None, "the last photo could not be read"
+
     def send_pictures(self, cid, turn, pieces):
         """A whiteboard card's pictures, piece by piece; they stop if a card with the same id is sent meanwhile (its
         pieces would land in the new card) or the board goes away."""
@@ -2138,10 +2168,17 @@ def make_handler(hub, token):
 
         def do_POST(self):
             # the token header keeps web pages and other users off the microphone and camera
+            try:
+                length = max(0, int(self.headers.get("Content-Length", 0)))
+            except ValueError:
+                length = 0
             if self.headers.get("X-Raoul-Token") != token:
+                # its body read first (some of it): a reply that leaves it unread can reach the caller as a reset
+                self.rfile.read(min(length, 1 << 16))
+                self.close_connection = True
                 return self.reply({"error": "bad token"}, 403)
             try:
-                a = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+                a = json.loads(self.rfile.read(length) or b"{}")
                 if self.path == "/transcribe":
                     return self.reply({"text": hub.voice.transcribe(base64.b64decode(a["pcm"]))})
                 if self.path == "/quit":
@@ -2211,6 +2248,7 @@ def make_handler(hub, token):
                         card = BOARD_SAMPLES[str(sample)]()
                     elif isinstance(spec, dict):
                         card = whiteboard.Card.from_json(spec)
+                        hub.card_pictures(card)  # its web pictures fetched first: up to webimage.DEADLINE
                     else:
                         return self.reply({"error": 'send {"sample": name} or {"card": {"title": ..., "blocks": [...]}}'}, 400)
                     return self.reply(hub.show_card(card))

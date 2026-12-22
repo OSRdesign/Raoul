@@ -20,7 +20,7 @@ whole line is broken before its first character that does not fit. Lines are LIN
 One-line fields (titles, headings, cells, keys, values, chips) are cut by LVGL with "..." (LV_LABEL_LONG_DOT, copied
 in ellipsize()). Every string is first made of characters the board's font has (board_text()): the rest are replaced.
 """
-import os, re, struct, unicodedata, zlib
+import math, os, re, struct, unicodedata, zlib
 
 import fontmetrics
 
@@ -38,6 +38,8 @@ MAX_COLS, MIN_COLS = 4, 2
 MAX_CHIPS = 4
 MAX_IMAGES = 3
 IMAGE_W, IMAGE_H = 300, 160
+CHART_POINTS = 12       # a chart's values (and labels)
+CHART_MAX = 1e12        # a chart's numbers are kept within +-this
 SPACE_MIN, SPACE_MAX = 4, 48
 CHUNK = 4096            # largest 'w' payload, its 11-byte header included
 CHUNK_HEAD = struct.calcsize("<HBII")
@@ -205,6 +207,26 @@ def _int(v):
     return None
 
 
+def _number(v):
+    """A float from a number or a numeric string ("12.5", "3,5", "1,234", "-7"), else None."""
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        try:
+            return float(v)
+        except OverflowError:  # an int too large for a float
+            return math.inf if v > 0 else -math.inf
+    if not isinstance(v, str) or len(v) > 40:
+        return None
+    s = v.strip().replace("_", "").replace(" ", "").replace("\u00a0", "").replace("\u202f", "")
+    if "," in s:
+        s = s.replace(",", ".") if "." not in s and s.count(",") == 1 and not re.fullmatch(r"-?\d{1,3},\d{3}", s) \
+            else s.replace(",", "")
+    if not re.fullmatch(r"[-+]?(\d+(\.\d*)?|\.\d+)([eE][-+]?\d{1,3})?", s):
+        return None
+    return float(s)
+
+
 def _flag(v):
     if isinstance(v, str):
         return v.strip().lower() not in ("", "0", "false", "no", "off", "none")
@@ -212,7 +234,10 @@ def _flag(v):
 
 
 def _show(v):  # a short picture of a bad value, for a note
-    s = repr(v)
+    try:
+        s = repr(v)
+    except ValueError:  # an int too long to print
+        return "a huge number"
     return s if len(s) <= 24 else s[:21] + "..."
 
 
@@ -725,16 +750,26 @@ class Card:
                 ws = None
         return self._add(w, {"type": "table", "head": head, "rows": cells, "hi": h, "widths": ws})
 
+    def _pictures(self):
+        return sum(1 for b in self.blocks if b["type"] in ("image", "pending"))
+
     def image(self, pixels, caption="", w=None, h=None):
         """A picture of the hub's own (a file, a chart): a PIL image, or RGB565 big-endian bytes with w and h.
         Larger than IMAGE_W x IMAGE_H, it is scaled down. Its pixels travel apart, see image_chunks()."""
         where = self._at("image")
         if not where:
             return self
+        if self._pictures() >= MAX_IMAGES:
+            self._note(f"{where}: more than {MAX_IMAGES} images, dropped")
+            return self
+        return self._add(where, self._picture(pixels, caption, where, w, h))
+
+    def _picture(self, pixels, caption, where, w=None, h=None):
+        """An image block of these pixels in the first free slot (its pixels kept in self.pixels), or None."""
         slots = {b["slot"] for b in self.blocks if b["type"] == "image"}
         if len(slots) >= MAX_IMAGES:
             self._note(f"{where}: more than {MAX_IMAGES} images, dropped")
-            return self
+            return None
         im = None
         if isinstance(pixels, (bytes, bytearray, memoryview)):
             data = bytes(pixels)
@@ -753,8 +788,85 @@ class Card:
             w, h, data = im.width, im.height, _to565(im)
         slot = min(set(range(MAX_IMAGES)) - slots)
         self.pixels[slot] = data
-        return self._add(where, {"type": "image", "slot": slot, "w": w, "h": h,
-                                 "caption": self._s(caption, MAX_SHORT, where)})
+        return {"type": "image", "slot": slot, "w": w, "h": h, "caption": self._s(caption, MAX_SHORT, where)}
+
+    # ---- pictures the brain asks for: a chart drawn here at once; a web link or the camera's photo the hub fetches
+    def chart(self, kind="bar", labels=None, values=None, title="", unit=""):
+        """A bar or line chart of at most CHART_POINTS numbers, drawn by the hub (charts.py) into an image block
+        captioned with its title. Numbers that are not finite or are huge are mended and noted."""
+        where = self._at("chart")
+        if not where:
+            return self
+        if self._pictures() >= MAX_IMAGES:
+            self._note(f"{where}: more than {MAX_IMAGES} images, dropped")
+            return self
+        k = kind.strip().lower() if isinstance(kind, str) else kind
+        if k not in ("bar", "line"):
+            self._note(f"{where}: kind {_show(kind)} is not bar or line, bar used")
+            k = "bar"
+        if isinstance(values, dict):
+            labels, values = (list(values) if labels is None else labels), list(values.values())
+        if values is None or isinstance(values, (str, int, float)):
+            values = [] if values is None else [values]
+        nums = []
+        for v in list(values)[:CHART_POINTS + 1]:
+            n = _number(v)
+            if n is None:
+                self._note(f"{where}: {_show(v)} is not a number, 0 used")
+                n = 0.0
+            elif not math.isfinite(n) or abs(n) > CHART_MAX:
+                self._note(f"{where}: {_show(v)} kept within -{CHART_MAX:g}..{CHART_MAX:g}")
+                n = 0.0 if math.isnan(n) else max(-CHART_MAX, min(CHART_MAX, n))
+            nums.append(n)
+        if len(nums) > CHART_POINTS:
+            self._note(f"{where}: more than {CHART_POINTS} values, the rest dropped")
+            nums = nums[:CHART_POINTS]
+        if not nums:
+            return self._add(where, None)
+        names = self._strings(labels, where, CHART_POINTS, MAX_SHORT, "labels", keep_empty=True)
+        if len(names) != len(nums):
+            if labels is not None:
+                self._note(f"{where}: {len(names)} labels for {len(nums)} values")
+            names = (names + [""] * len(nums))[:len(nums)]
+        import charts
+        im = charts.render(k, names, nums, self._s(unit, 16, where + " unit"))
+        return self._add(where, self._picture(im, title, where))
+
+    def pending(self, source, caption="", url=None):
+        """A picture the hub has yet to fetch (source "web", a link) or take from its camera's last photo ("photo").
+        It holds no pixels: until resolve() makes it an image block, encode() leaves it out."""
+        kind = "image" if source == "web" else source
+        where = self._at(kind)
+        if not where:
+            return self
+        if self._pictures() >= MAX_IMAGES:
+            self._note(f"{where}: more than {MAX_IMAGES} images, dropped")
+            return self
+        block = {"type": "pending", "source": source, "where": where, "caption": self._s(caption, MAX_SHORT, where)}
+        if source == "web":
+            if not isinstance(url, str) or not url.strip() or len(url) > 2048:
+                self._note(f"{where}: url must be a direct https link to a picture, dropped")
+                return self
+            block["url"] = url.strip()
+        return self._add(where, block)
+
+    def waiting(self):
+        """The pending picture blocks, in card order."""
+        return [b for b in self.blocks if b["type"] == "pending"]
+
+    def resolve(self, block, im, reason=None):
+        """A pending picture becomes an image block in its place (im: a PIL image the hub made or fetched and
+        decoded), or goes with a note saying why it is not shown."""
+        i = next((k for k, b in enumerate(self.blocks) if b is block), None)
+        if i is None:
+            return
+        new = self._picture(im, block["caption"], block["where"]) if im is not None else None
+        if new is None:
+            del self.blocks[i]
+            if im is None:
+                self._note(f"{block['where']}: image not shown: {reason or 'it could not be loaded'}")
+        else:
+            self.blocks[i] = new
 
     def chips(self, labels):
         w = self._at("chips")
@@ -783,7 +895,8 @@ class Card:
     # ---- from the model
     FIELDS = {"title": ("text", "icon"), "text": ("text", "tone"), "heading": ("text",), "kv": ("rows",),
               "list": ("items", "numbered"), "steps": ("items",), "table": ("head", "rows", "hi", "widths"),
-              "chips": ("labels",), "divider": (), "space": ("px",)}
+              "chips": ("labels",), "divider": (), "space": ("px",),
+              "image": ("url", "caption"), "chart": ("kind", "labels", "values", "title", "unit"), "photo": ("caption",)}
 
     @classmethod
     def from_json(cls, args):
@@ -818,15 +931,15 @@ class Card:
                 continue
             kind = b.get("type")
             kind = kind.strip().lower() if isinstance(kind, str) else kind
-            if kind == "image":
-                card._note(f"block {i}: images are added by the hub, not by the tool; dropped")
-                continue
             if kind not in cls.FIELDS:
                 card._note(f"block {i}: unknown type {_show(kind)}, dropped (types: {' '.join(cls.FIELDS)})")
                 continue
             if kind == "chips" and "labels" not in b and "items" in b:
                 b = {**b, "labels": b["items"]}
             fields = {k: b[k] for k in cls.FIELDS[kind] if k in b and b[k] is not None}
+            if kind in ("image", "photo"):  # never pixels, a size or a slot from the model: the hub fetches or takes
+                card.pending("web" if kind == "image" else "photo", fields.get("caption", ""), fields.get("url"))
+                continue
             if kind == "table":
                 fields.setdefault("head", None)
                 fields.setdefault("rows", None)
@@ -844,7 +957,11 @@ class Card:
     # ---- bytes
     def encode(self):
         """The payload of the 'W' frame. Beyond MAX_BYTES the last blocks are dropped (whole, never split), from the
-        card too so that its preview is what the board shows, and a note says so."""
+        card too so that its preview is what the board shows, and a note says so. A picture still pending (never
+        fetched and decoded by the hub, see resolve()) is left out the same way: nothing unchecked reaches the board."""
+        for b in self.waiting():
+            self._note(f"{b['where']}: image not shown: it was not loaded")
+        self.blocks = [b for b in self.blocks if b["type"] in BLOCKS]
         title = _s8(self.header)
         size, out = 7 + len(title), []
         for b in self.blocks:

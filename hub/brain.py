@@ -49,12 +49,13 @@ PROMPT += (
 )
 WHITEBOARD = (  # only where the screen can show it (a touch board)
     " You have a screen: the board tool puts a page on it for the user to read, and it is your DEFAULT way to answer. "
-    "For almost every answer, say one or two spoken sentences AND call board with the substance: facts, explanations, "
-    "numbers, names, options, steps, lists, comparisons, recipes, times, weather, news, definitions, advice, anything "
-    "with more than one fact or that the user may want to keep looking at (a key figure, a list of items, a short "
-    "summary in a few lines). Build the page as you answer, not afterwards: title first, then short blocks. "
-    "Never read the page out loud. Skip the board only for greetings, thanks, a plain yes or no, a one-fact answer "
-    "that fits in one short sentence, confirmations of actions, and questions you ask back."
+    "For almost every answer, say one or two spoken sentences AND call board with the substance: facts, numbers, "
+    "options, steps, lists, comparisons, recipes, times, weather, news, advice, anything with more than one fact or "
+    "that the user may want to keep looking at (a key figure, a short summary in a few lines). Build the page as you "
+    "answer, not afterwards: title first, then short blocks. A picture helps when the user asks to see something (a place, an animal, a dish, a thing): find a direct https "
+    "image link with WebSearch or WebFetch and put it in an image block; use a chart for numbers over time or "
+    "comparisons. Never read the page out loud. Skip the board only for greetings, thanks, a plain yes or no, a "
+    "one-fact answer that fits in one short sentence, confirmations of actions, and questions you ask back."
 )
 CORE2 = os.environ.get("RAOUL_BOARD") == "core2"
 PERSONA = HERE / "persona.md"  # how he behaves; yours to write. persona-core2.md gives the second one its own

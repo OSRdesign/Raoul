@@ -64,7 +64,9 @@ TOOLS = [
 ]
 
 # the whiteboard (docs/WHITEBOARD.md): a card of blocks on a touch board. The block fields are those of
-# whiteboard.Card.from_json; no image block (pictures come only from the hub), no URL, no file path.
+# whiteboard.Card.from_json. Pictures: an image is only a link the hub fetches itself under webimage.py's guards
+# (never pixels, a size, a slot or a file path from the model), a chart is numbers the hub draws, a photo is the
+# camera's latest.
 BOARD_EXAMPLE = {"title": "Next buses", "id": "bus12", "blocks": [
     {"type": "title", "text": "Line 12 to Harbour"},
     {"type": "text", "text": "From Maple Street, stop B", "tone": "dim"},
@@ -79,13 +81,19 @@ BOARD_DESCRIPTION = (
     "thanks, yes/no, a one-fact answer, or confirming an action. "
     "Blocks, in screen order: title {text, icon?}, text {text, tone?}, heading {text}, kv {rows: [[key, value]]}, "
     "list {items, numbered?}, steps {items}, table {head, rows, hi?, widths?}, chips {labels}, divider {}, "
-    "space {px 4..48}. Begin with a title block. tone: normal dim accent ok warn bad. hi is the index of a table "
+    "space {px 4..48}, and pictures: image {url, caption?}, chart {kind bar|line, labels, values, title?, unit?}, "
+    "photo {caption?}. Begin with a title block. tone: normal dim accent ok warn bad. hi is the index of a table "
     "row to highlight (e.g. the next departure); widths are column percentages. "
     "Limits: at most 40 blocks; a table has 2 to 4 columns and at most 12 rows; a list at most 20 items; steps at "
     "most 12; kv at most 8 rows; chips at most 4 (shown, not tappable). Keep strings short (titles 40 characters, "
     "cells and headings 60). Plain text in ASCII or Latin-1 letters (accents are fine), no emoji, no markdown. "
     "Give the same id as an earlier card to replace it (e.g. refreshed times); leave it out for a new card. "
-    "The answer says what had to be trimmed. Example: " + json.dumps(BOARD_EXAMPLE, separators=(",", ":")))
+    "Pictures: at most 3 per card (1 or 2 is better), and none when the page works without one. image url "
+    "is a direct https link to a JPEG, PNG, WebP or GIF file, not a web page, ideally from a site that allows "
+    "hotlinking such as upload.wikimedia.org; the hub fetches it and fits it in 300x160. chart: up to 12 numbers, for "
+    "a trend or a comparison. photo: the last picture Raoul's camera took. "
+    "The answer says what had to be trimmed, and why a picture could not be shown (then try another link or go on "
+    "without it). Example: " + json.dumps(BOARD_EXAMPLE, separators=(",", ":")))
 _STRINGS = {"type": "array", "items": {"type": "string"}}
 TOOLS.append({"name": "board", "description": BOARD_DESCRIPTION, "inputSchema": {
     "type": "object", "required": ["title", "blocks"], "properties": {
@@ -94,7 +102,7 @@ TOOLS.append({"name": "board", "description": BOARD_DESCRIPTION, "inputSchema": 
                "description": "the same id as an earlier card replaces it"},
         "blocks": {"type": "array", "maxItems": 40, "items": {"type": "object", "required": ["type"], "properties": {
             "type": {"type": "string", "enum": ["title", "text", "heading", "kv", "list", "steps", "table", "divider",
-                                               "space", "chips"]},
+                                               "space", "chips", "image", "chart", "photo"]},
             "text": {"type": "string"},
             "tone": {"type": "string", "enum": ["normal", "dim", "accent", "ok", "warn", "bad"]},
             "rows": {"type": "array", "items": _STRINGS, "description": "table: cells per row; kv: [key, value]"},
@@ -103,7 +111,13 @@ TOOLS.append({"name": "board", "description": BOARD_DESCRIPTION, "inputSchema": 
             "head": {**_STRINGS, "maxItems": 4},
             "hi": {"type": "integer", "minimum": 0},
             "widths": {"type": "array", "items": {"type": "integer"}},
-            "labels": {**_STRINGS, "maxItems": 4},
+            "labels": {**_STRINGS, "maxItems": 12, "description": "chips: at most 4; chart: one per value"},
+            "url": {"type": "string", "description": "image: a direct https link to a picture file"},
+            "caption": {"type": "string", "description": "image, photo: a short line under the picture"},
+            "kind": {"type": "string", "enum": ["bar", "line"]},
+            "values": {"type": "array", "items": {"type": "number"}, "maxItems": 12},
+            "title": {"type": "string", "description": "chart: what it shows, under it"},
+            "unit": {"type": "string", "description": "chart: the unit of the values"},
             "px": {"type": "integer", "minimum": 4, "maximum": 48},
             "icon": {"type": "string", "description": "a symbol's name, such as info; an unknown one is left out"}}}}}}})
 ICON = re.compile(r"[A-Za-z0-9_-]{1,24}")  # a symbol's name, never a path
@@ -163,12 +177,13 @@ def board(a):
             blocks.append(b)
         card["blocks"] = blocks
     try:
-        r = hub("/board", timeout=30, card=card)
+        r = hub("/board", timeout=30, card=card)  # the hub may take webimage.DEADLINE (8 s) to fetch pictures
     except HubError as e:
         if e.code == 400:
             return NO_BOARD
         raise
     notes += r.get("notes") or []
+    notes.sort(key=lambda n: "image not shown" not in n)  # first: the model may want to try another link
     if len(notes) > 12:
         notes = notes[:12] + [f"{len(notes) - 12} more"]
     return "shown" + (f" (trimmed: {'; '.join(notes)})" if notes else "")

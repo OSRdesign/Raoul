@@ -118,8 +118,9 @@ def run(check):
     c = Card.from_json(garbage[-1])
     texts = [b["text"] for b in c.blocks if b["type"] == "text"]
     notes = " | ".join(c.notes)
-    check("whiteboard: unknown and image blocks are dropped with a note",
-          "unknown type 'weird'" in notes and "images are added by the hub" in notes and "block 9" in notes)
+    check("whiteboard: unknown blocks and an image without a link are dropped with a note",
+          "unknown type 'weird'" in notes and "block 11 (image): url must be a direct https link" in notes
+          and "block 9" in notes)
     check("whiteboard: accents pass; emoji, other scripts, a lone surrogate and control characters do not",
           "? emoji, caf\u00e9, na\u00efve, ???" in texts and "lone ? surrogate, nul and bell" in texts
           and any(n.startswith("4 characters the screen cannot show were replaced") for n in c.notes))
@@ -134,6 +135,8 @@ def run(check):
         {"type": "chips", "labels": ["Remind me"]}]})
     check("whiteboard: a well-formed tool call is taken as it is, with no notes",
           not tool.notes and tool.blocks[1]["rows"][1] == ["14:47", "19"] and tool.blocks[1]["hi"] == 0)
+
+    _pictures(check, pic)
 
     # ids
     a, b2 = Card("a"), Card("b")
@@ -231,6 +234,97 @@ def run(check):
     check("whiteboard: one colour table, also in RGB565",
           WB.COLOURS_565["normal"] == WB.rgb565((235, 238, 245)) and all(f"session{n}" in WB.COLOURS for n in range(1, 7))
           and all(t in WB.COLOURS for t in WB.TONES))
+
+
+def _pictures(check, pic):
+    """Pictures the brain asks for: a web link and a photo stay pending (no pixels) until the hub resolves them, and
+    never reach the wire before; a chart is drawn at once."""
+    import charts
+    from PIL import Image
+    asked = Card.from_json({"title": "Cats", "id": 30, "blocks": [
+        {"type": "title", "text": "Cats"},
+        {"type": "image", "url": " https://upload.example.org/cat.jpg ", "caption": "A cat", "w": 300, "h": 160,
+         "slot": 2, "data": "AAAA", "path": "C:/Windows/win.ini", "pixels": [1, 2]},
+        {"type": "photo", "caption": "Your desk"}, {"type": "text", "text": "after"}]})
+    waiting = asked.waiting()
+    check("whiteboard: an image or photo block from the model is pending: a link and a caption, never a size, slot, "
+          "pixels or a path",
+          [b["type"] for b in asked.blocks] == ["title", "pending", "pending", "text"] and not asked.pixels
+          and waiting[0] == {"type": "pending", "source": "web", "where": "block 2 (image)", "caption": "A cat",
+                             "url": "https://upload.example.org/cat.jpg"}
+          and waiting[1] == {"type": "pending", "source": "photo", "where": "block 3 (photo)", "caption": "Your desk"}
+          and not asked.notes)
+    unsent = Card.from_json({"title": "Cats", "id": 31, "blocks": [{"type": "image", "url": "https://x.example.org/a.png"},
+                                                                   {"type": "text", "text": "words"}]})
+    data = unsent.encode()
+    back = Card.decode(data)
+    check("whiteboard: a pending picture never reaches the wire: encode() leaves it out, with a note",
+          [b["type"] for b in back.blocks] == ["text"] and not list(unsent.image_chunks()) and b"x.example.org" not in data
+          and "block 1 (image): image not shown: it was not loaded" in unsent.notes and round_trip(unsent))
+    asked.resolve(waiting[0], pic)
+    asked.resolve(waiting[1], None, "no photo yet")
+    check("whiteboard: resolved, a picture is an image block in its place; one not had goes, the note says why",
+          [b["type"] for b in asked.blocks] == ["title", "image", "text"]
+          and asked.blocks[1] == {"type": "image", "slot": 0, "w": 120, "h": 60, "caption": "A cat"}
+          and asked.notes == ["block 3 (photo): image not shown: no photo yet"]
+          and Card.decode(asked.encode()).blocks[1]["w"] == 120 and len(list(asked.image_chunks())) == 4)
+    four = Card.from_json({"title": "many", "blocks": [
+        {"type": "image", "url": "https://a.example.org/1.png"}, {"type": "chart", "values": [1, 2]},
+        {"type": "photo"}, {"type": "image", "url": "https://a.example.org/2.png"}, {"type": "image"},
+        {"type": "image", "url": 7}]})
+    check("whiteboard: 3 pictures at most, pending ones and charts counted",
+          [b["type"] for b in four.blocks] == ["pending", "image", "pending"]
+          and "block 4 (image): more than 3 images, dropped" in four.notes)
+    nolink = Card.from_json({"title": "x", "blocks": [{"type": "image"}, {"type": "image", "url": 7},
+                                                      {"type": "image", "url": "  "},
+                                                      {"type": "image", "url": "https://a.org/" + "x" * 2100}]})
+    check("whiteboard: an image without a usable link is dropped", not nolink.blocks and len(nolink.notes) == 4)
+
+    # charts
+    bars = Card.from_json({"title": "Rain", "blocks": [{"type": "chart", "kind": "bar", "title": "Rain per month",
+                                                        "unit": "mm", "labels": ["Jan", "Feb", "Mar"],
+                                                        "values": [80, 62.5, "55"]}]})
+    b = bars.blocks[0]
+    im = WB._from565(bars.pixels[0], b["w"], b["h"])
+    colours = set(im.getdata())
+    check("whiteboard: a chart is an image block 300x120 captioned with its title, in the board's colours",
+          b == {"type": "image", "slot": 0, "w": 300, "h": 120, "caption": "Rain per month"} and not bars.notes
+          and im.getpixel((0, 0)) == WB._from565(WB.rgb565(WB.COLOURS["bg"]).to_bytes(2, "big"), 1, 1).getpixel((0, 0))
+          and im.getpixel((150, 2)) == WB._from565(WB.rgb565(WB.COLOURS["card"]).to_bytes(2, "big"), 1, 1).getpixel((0, 0))
+          and WB._from565(WB.rgb565(WB.COLOURS["accent"]).to_bytes(2, "big"), 1, 1).getpixel((0, 0)) in colours)
+    odd = Card.from_json({"title": "Odd", "blocks": [{"type": "chart", "kind": "pie", "labels": ["\U0001F600 up", "b"],
+                                                      "values": [float("nan"), float("inf"), -1e300, 10 ** 400, "1,5",
+                                                                 "abc", True, None, "1,234", 3] + [1] * 5}]})
+    notes = " | ".join(odd.notes)
+    check("whiteboard: a chart's odd input is mended and noted: kind, non-numbers, non-finite and huge values, "
+          "more than 12, fewer labels, characters the screen lacks",
+          [b["type"] for b in odd.blocks] == ["image"] and all(s in notes for s in (
+              "kind 'pie' is not bar or line", "'abc' is not a number", "True is not a number", "nan kept within",
+              "inf kept within", "more than 12 values", "2 labels for 12 values",
+              "1 character the screen cannot show was replaced")))
+    check("whiteboard: chart numbers: finite, within 1e12, decimal commas and thousands read",
+          WB._number("1,5") == 1.5 and WB._number("1,234") == 1234 and WB._number("1,234,567") == 1234567
+          and WB._number(" -7 ") == -7 and WB._number("1e5") == 1e5 and WB._number("nan") is None
+          and WB._number("inf") is None and WB._number(True) is None and WB._number([1]) is None
+          and WB._number(10 ** 400) == float("inf"))
+    empty = Card.from_json({"title": "x", "blocks": [{"type": "chart"}, {"type": "chart", "values": []}]})
+    check("whiteboard: a chart with no values is dropped", not empty.blocks and empty.notes)
+    line = Card("Temps").chart("line", [str(m) for m in range(1, 13)], [2, 3.5, 8, 12, 16, 19.5, 22, 21.8, 18, 13, 7, 3],
+                               "Mean temperature", "\u00b0C")
+    check("whiteboard: a line chart of 12 points", line.blocks[0]["w"] == 300 and not line.notes)
+    check("whiteboard: nice axes: whole steps of 1, 2 or 5, zero in a bar chart's range",
+          charts.scale(0, 9.8) == (0, 10, 2) and charts.scale(-1200, 8900) == (-5000, 10000, 5000)
+          and charts.scale(5, 5) == (4.4, 5.6, 0.2) and charts.scale(0.012, 0.05) == (0.01, 0.05, 0.01))
+    check("whiteboard: chart numbers read short: 2.13M, 522k, -560, 0.012, 12k, 3.5",
+          [charts.value_text(v) for v in (2133111, 522250, -560, 0.012, 12000, 3.5, 0)]
+          == ["2.13M", "522k", "-560", "0.012", "12k", "3.5", "0"]
+          and charts.tick_text(10000, 5000, 1e3, "k") == "10k" and charts.tick_text(0, 5000, 1e3, "k") == "0")
+    for kind, values in (("bar", [-3, 0, 4]), ("bar", [0]), ("line", [7]), ("line", [1e12, -1e12]), ("bar", [5] * 12)):
+        try:
+            ok = charts.render(kind, ["a"] * len(values), values).size == (300, 120)
+        except Exception as e:
+            ok = f"{type(e).__name__}: {e}"
+        check(f"whiteboard: a {kind} chart of {values[:3]}... draws", ok is True)
 
 
 def _fonts(check):
