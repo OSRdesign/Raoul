@@ -1,5 +1,6 @@
 // The Clock app of the Freenove board (PAGE_ALARMS): alarms, timers and a stopwatch that live on the board, and the
-// ring that comes up over everything when one of them is due. A rail on the left picks Alarms, Timer or Stopwatch.
+// ring that comes up over everything when one of them is due. A rail on the left picks Alarms, Timer, Stopwatch or
+// Pomodoro.
 //   Alarms: 8 at most, kept in the store as one blob, "alarms": a format byte, a count, then 16 bytes each (hour,
 //     minute, days, on, a label of 12). days: bit 0 Monday .. bit 6 Sunday; none is once, and it turns off once rung.
 //     They need the time, which only the hub tells (uiNow): before it has, nothing rings.
@@ -8,16 +9,21 @@
 //   The ring: on lv_layer_top, over the question and the scenes. A beep made here (no card, no hub, no Wi-Fi needed),
 //     at the volume set, for 5 minutes at most, then the home says it was missed. Snooze 9 min, or the knob slid to
 //     the end of its track, ends it; a tap anywhere else does nothing.
+//   Pomodoro: focus, a break, focus... four rounds, then a long break. Only the three lengths are kept, as one blob,
+//     "pomo": a format byte, then the focus, break and long break minutes. The rest lives on millis(), as the timers
+//     do. When a phase ends the ring comes up with its own buttons (no snooze, no knob): the next phase starts only
+//     from a finger, never by itself; after 5 minutes the ring goes quiet and the pomodoro goes on waiting.
 // The page is built when it shows and emptied when it is left; the ring is built once, at the start, and kept hidden.
 // Every touch comes as a gesture (pages.h); where each one counts is noted while drawing (clockHit). The wheels alone,
-// the timer's minutes and the alarm's hour and minutes, follow a moving finger (G_DRAG, G_DROP: clockSlide) and move
-// on their own a while after (wheelsTick).
+// the timer's minutes (and, on the same circles, a pomodoro length) and the alarm's hour and minutes, follow a moving
+// finger (G_DRAG, G_DROP: clockSlide) and move on their own a while after (wheelsTick).
 // Included by pages.h (Freenove only), after the helpers it draws with.
 #pragma once
 
 static const uint32_t CK_TEXT = 0xEBEEF5, CK_DIM = 0x8C94A5, CK_CARD = 0x181C24, CK_BTN = 0x2D3442, CK_RAIL = 0x10121A;
 static const uint32_t CK_RED = 0xFF5A5A, CK_DEL = 0x50242A, CK_DEL_TEXT = 0xFFAAAA, CK_ACCENT = 0xDE7C5A;
-static const int RAIL_W = 62, RAIL_Y = 22, RAIL_STEP = 56, RAIL_H = 44;  // the rail and its three entries
+static const uint32_t PO_GREEN = 0x5ADC78, PO_CREAM = 0xECE2D2, PO_INK = 0x1E1C24, PO_DOT = 0x464C5A;
+static const int RAIL_W = 62, RAIL_Y = 16, RAIL_STEP = 50, RAIL_H = 44, RAIL_TABS = 4;  // the rail and its entries
 static const int BODY_X = 68, BODY_W = 246, BODY_CX = 191, LIST_Y = 30;  // the rows right of it; BODY_CX its middle
 static const int ALARM_H = 52, ALARM_ROWS = 3, TIMER_H = 48, TIMER_ROWS = 3;
 static const int NEW_X = 228, NEW_Y = 198, NEW_W = 84, NEW_H = 36;       // "+ New", bottom right
@@ -38,6 +44,20 @@ static uint32_t hubDueSeen = 0, hubTotal = 0;  // the hub tells only when its ti
 
 static struct { bool run; uint32_t t0, acc, laps[3]; int lapCount; } watch;  // the stopwatch; laps newest first
 
+#ifndef POMO_SECONDS_PER_MIN
+#define POMO_SECONDS_PER_MIN 60  // seconds in a pomodoro "minute": fewer, only to try it out
+#endif
+enum : uint8_t { PO_IDLE, PO_RUN, PO_PAUSED, PO_WAIT };  // WAIT: a phase ended, the next waits for a finger
+enum : uint8_t { PH_FOCUS, PH_BREAK, PH_LONG };
+enum : uint8_t { PA_START_FOCUS, PA_START_BREAK, PA_PAUSE, PA_RESUME, PA_SKIP, PA_STOP, PA_NONE = 255 };
+static const int POMO_ROUNDS = 4;
+static const uint8_t POMO_FORMAT = 1, POMO_HI[3] = {90, 30, 60};  // minutes, from 1
+static uint8_t pomoLen[3] = {25, 5, 15};                           // focus, break, long break
+// round: the focus of now, or the last one (1..4); done: the focus rounds finished in this cycle; ended: the phase
+// whose end rings; total, end, left as a timer's
+static struct { uint8_t state, phase, ended, round, done; uint32_t total, end, left; } pomo = {PO_IDLE, PH_FOCUS, PH_FOCUS, 1, 0, 0, 0, 0};
+static bool pomoRingDue = false;  // a phase ended: its ring comes up once nothing else rings
+
 // ---- what is on screen
 static int clockTab = 0, alarmAt = 0, timerAt = 0, editing = -1, timerPick = 5;  // editing: the alarm in the editor
 static bool timerPicking = false, clockBuilt = false;
@@ -46,9 +66,12 @@ static char missedText[16] = "";  // a ring nobody stopped, on the home's chip u
 static lv_obj_t *watchText;
 struct TimerRowView { lv_obj_t *arc, *mins, *left; int entry; };
 static TimerRowView timerView[TIMER_ROWS];
+static int pomoEditing = -1;              // the pomodoro length on the wheel: 0 focus, 1 break, 2 long break
+static lv_obj_t *pomoArc, *pomoTime;      // the running pomodoro's ring and time
 
 enum : uint8_t { CA_TAB, CA_ALARM, CA_SWITCH, CA_ADD_ALARM, CA_HOUR, CA_MINUTE, CA_REPEAT, CA_DELETE, CA_DONE,
-                 CA_PICK, CA_START, CA_ADD_TIMER, CA_PAUSE, CA_CANCEL, CA_WATCH_GO, CA_WATCH_LAP };
+                 CA_PICK, CA_START, CA_ADD_TIMER, CA_PAUSE, CA_CANCEL, CA_WATCH_GO, CA_WATCH_LAP,
+                 CA_POMO_FIELD, CA_POMO_DONE, CA_POMO };  // CA_POMO: arg is a PA_ action
 struct ClockHit { int16_t x, y, w, h; uint8_t act; int8_t arg; };
 static ClockHit clockHits[24];
 static int clockHitCount = 0;
@@ -62,6 +85,11 @@ static const uint32_t ALERT_MS = 5 * 60000u, SNOOZE_MS = 9 * 60000u;
 static uint32_t alertSince = 0, alertSample = 0, alertEating = 0;
 static char alertName[16] = "", alertMissed[16] = "";
 static int alertAlarm = -1;  // the alarm ringing, for its "missed" mark; -1 a timer
+static lv_obj_t *alertSnoozeBox, *alertTrack;
+// a pomodoro's end rings with these in place of Snooze and the knob: one or two buttons, each a PA_ action
+static const int ALERT_POMO_Y = 140, ALERT_POMO_H = 44, ALERT_MID_Y = 61;  // ALERT_MID_Y: the middle of the rings
+static struct { lv_obj_t *box, *text; int16_t x, w; uint8_t act; } alertPomoBtn[2];
+static bool alertPomo = false;  // what rings is a pomodoro's end
 
 static void clockHit(int x, int y, int w, int h, uint8_t act, int arg = 0) {
   if (clockHitCount < (int)(sizeof(clockHits) / sizeof(clockHits[0])))
@@ -234,10 +262,103 @@ static int textWidth(const char *text, const lv_font_t *font) {
   return size.x;
 }
 
+static const lv_font_t *fitFont(const char *text, int width) { return textWidth(text, &font16) <= width ? &font16 : &font14; }
+
+static uint32_t mixHex(uint32_t a, uint32_t b, int t) {  // t/255 of a, the rest of b
+  uint32_t r = 0;
+  for (int s = 0; s < 24; s += 8) r |= (((a >> s & 255) * t + (b >> s & 255) * (255 - t)) / 255) << s;
+  return r;
+}
+
+// ---- the pomodoro: its words and its steps
+static const char *pomoPhaseName(uint8_t ph) {
+  if (ph == PH_FOCUS) return uiFrench ? "Concentration" : "Focus";
+  if (ph == PH_BREAK) return uiFrench ? "Pause" : "Break";
+  return uiFrench ? "Longue pause" : "Long break";
+}
+
+static const char *pomoEndTitle(uint8_t ph) {
+  if (ph == PH_FOCUS) return uiFrench ? "Concentration finie" : "Focus done";
+  if (ph == PH_BREAK) return uiFrench ? "Pause finie" : "Break over";
+  return uiFrench ? "Longue pause finie" : "Long break over";
+}
+
+static uint32_t pomoColor(uint8_t ph) { return ph == PH_FOCUS ? CK_RED : PO_GREEN; }
+
+static uint32_t pomoLeft() {  // ms
+  if (pomo.state == PO_PAUSED) return pomo.left;
+  if (pomo.state != PO_RUN) return 0;
+  int32_t left = (int32_t)(pomo.end - millis());
+  return left > 0 ? left : 0;
+}
+
+static void pomoSave() {
+  uint8_t b[4] = {POMO_FORMAT, pomoLen[0], pomoLen[1], pomoLen[2]};
+  uiStore.putBytes("pomo", b, sizeof(b));
+}
+
+static void pomoLoad() {
+  uint8_t b[4];
+  if (!uiStore.isKey("pomo") || uiStore.getBytesLength("pomo") != sizeof(b) || uiStore.getBytes("pomo", b, sizeof(b)) != sizeof(b) ||
+      b[0] != POMO_FORMAT)
+    return;
+  for (int f = 0; f < 3; f++)
+    if (b[1 + f] >= 1 && b[1 + f] <= POMO_HI[f]) pomoLen[f] = b[1 + f];
+}
+
+static void pomoBegin(uint8_t ph) {
+  pomo.phase = ph;
+  pomo.total = pomo.left = (uint32_t)pomoLen[ph] * POMO_SECONDS_PER_MIN * 1000u;
+  pomo.end = millis() + pomo.total;
+  pomo.state = PO_RUN;
+}
+
+// a phase at its end, or skipped: the next waits; after the long break the cycle is over, back to round 1
+static void pomoFinish() {
+  pomo.ended = pomo.phase;
+  if (pomo.phase == PH_FOCUS) pomo.done = pomo.round, pomo.state = PO_WAIT;
+  else if (pomo.phase == PH_BREAK) pomo.state = PO_WAIT;
+  else pomo.state = PO_IDLE, pomo.round = 1, pomo.done = 0;
+  pomoRingDue = true;
+  clockBuilt = false;
+}
+
+// every pomodoro button, on the page and on the ring, comes here. Skip break is Start focus.
+static void pomoDo(uint8_t act) {
+  pomoRingDue = false;
+  switch (act) {
+    case PA_START_FOCUS:
+      if (pomo.state != PO_IDLE && pomo.state != PO_WAIT) break;
+      if (pomo.done >= POMO_ROUNDS) pomo.done = 0;  // a new cycle
+      pomo.round = pomo.done + 1;
+      pomoBegin(PH_FOCUS);
+      break;
+    case PA_START_BREAK:
+      if (pomo.state == PO_WAIT && pomo.phase == PH_FOCUS) pomoBegin(pomo.done >= POMO_ROUNDS ? PH_LONG : PH_BREAK);
+      break;
+    case PA_PAUSE:
+      if (pomo.state == PO_RUN) pomo.left = pomoLeft(), pomo.state = PO_PAUSED;
+      break;
+    case PA_RESUME:
+      if (pomo.state == PO_PAUSED) pomo.end = millis() + pomo.left, pomo.state = PO_RUN;
+      break;
+    case PA_SKIP:
+      if (pomo.state == PO_RUN) pomoFinish();
+      break;
+    case PA_STOP:
+      if (pomo.state == PO_PAUSED) pomo.state = PO_IDLE, pomo.round = 1, pomo.done = 0;
+      break;
+  }
+  clockBuilt = false;
+}
+
 // ---- the home's chip: the next alarm and the soonest running timer ("07:00 · Pasta 6:12"), or "No alarm";
 // "Missed 07:00" until the Clock app is opened. The timer's name is cut short rather than its time, to fit width
-// pixels of font14. Returns the colour of the words.
-static uint32_t clockChip(char *out, size_t n, int width) {
+// pixels of font14. A pomodoro running or waiting is one of the timers ("Focus 15:32 · 2/4", waiting: "Focus done
+// · 2/4", which comes first); shown, it loses its round before its name is cut, and *dot is its colour (else 0).
+// Returns the colour of the words.
+static uint32_t clockChip(char *out, size_t n, int width, uint32_t *dot) {
+  *dot = 0;
   if (*missedText) {
     snprintf(out, n, "%s %s", uiFrench ? "Manquée" : "Missed", missedText);
     return CK_RED;
@@ -261,15 +382,29 @@ static uint32_t clockChip(char *out, size_t n, int width) {
     soonest = (timerDue - now) * 1000;
     strlcpy(name, *timerLabel ? timerLabel : uiFrench ? "Minuteur" : "Timer", sizeof(name));
   }
-  char left[16] = "";
-  if (soonest != UINT32_MAX) leftText(soonest, left, sizeof(left));
+  char left[16] = "", tail[12] = "";
+  bool any = soonest != UINT32_MAX;
+  if ((pomo.state == PO_RUN || pomo.state == PO_WAIT) && pomoLeft() <= soonest) {
+    any = true;
+    *dot = pomoColor(pomo.state == PO_WAIT ? pomo.ended : pomo.phase);
+    strlcpy(name, pomo.state == PO_WAIT ? pomoEndTitle(pomo.ended) : pomoPhaseName(pomo.phase), sizeof(name));
+    if (pomo.state == PO_RUN) leftText(pomoLeft(), left, sizeof(left));
+    snprintf(tail, sizeof(tail), " · %d/%d", pomo.round, POMO_ROUNDS);
+  } else if (any) {
+    leftText(soonest, left, sizeof(left));
+  }
   int whole = strlen(name), keep = whole;
   for (;;) {
-    if (*left) snprintf(timer, sizeof(timer), "%.*s%s %s", keep, name, keep < whole ? "." : "", left);
+    if (any) snprintf(timer, sizeof(timer), "%.*s%s%s%s%s", keep, name, keep < whole ? "." : "", *left ? " " : "", left, tail);
     if (*alarm && *timer) snprintf(out, n, "%s · %s", alarm, timer);
     else if (*alarm || *timer) snprintf(out, n, "%s", *alarm ? alarm : timer);
     else snprintf(out, n, "%s", uiFrench ? "Pas d'alarme" : "No alarm");
-    if (!*left || keep <= 1 || textWidth(out, &font14) <= width) break;
+    if (!any || textWidth(out, &font14) <= width) break;
+    if (*tail) {  // shorter first, then cut
+      *tail = 0;
+      continue;
+    }
+    if (keep <= 1) break;
     do keep--;
     while (keep > 1 && (name[keep] & 0xC0) == 0x80);  // whole letters only
   }
@@ -286,30 +421,26 @@ static void alertBegin() {
   words(alertBox, &font24, LAV, 0, 4, SCREEN_W, LV_SYMBOL_BELL, LV_TEXT_ALIGN_CENTER);
   alertBig = words(alertBox, &fontDigits, CK_TEXT, 0, 30, SCREEN_W, "", LV_TEXT_ALIGN_CENTER);
   alertLine = words(alertBox, &font16, CK_DIM, 8, 98, SCREEN_W - 16, "", LV_TEXT_ALIGN_CENTER);
-  lv_obj_t *s = panel(alertBox, ALERT_SNOOZE_X, ALERT_SNOOZE_Y, ALERT_SNOOZE_W, ALERT_SNOOZE_H, CK_BTN, 14);
-  alertSnoozeText = words(s, &font16, CK_TEXT, 0, (ALERT_SNOOZE_H - lv_font_get_line_height(&font16)) / 2, ALERT_SNOOZE_W, "",
-                          LV_TEXT_ALIGN_CENTER);
-  lv_obj_t *track = panel(alertBox, ALERT_TRACK_X, ALERT_TRACK_Y, ALERT_TRACK_W, ALERT_TRACK_H, 0x2A2230, ALERT_TRACK_H / 2);
-  alertSlideText = words(track, &font14, CK_DIM, ALERT_KNOB + 6, (ALERT_TRACK_H - lv_font_get_line_height(&font14)) / 2,
+  alertSnoozeBox = panel(alertBox, ALERT_SNOOZE_X, ALERT_SNOOZE_Y, ALERT_SNOOZE_W, ALERT_SNOOZE_H, CK_BTN, 14);
+  alertSnoozeText = words(alertSnoozeBox, &font16, CK_TEXT, 0, (ALERT_SNOOZE_H - lv_font_get_line_height(&font16)) / 2,
+                          ALERT_SNOOZE_W, "", LV_TEXT_ALIGN_CENTER);
+  alertTrack = panel(alertBox, ALERT_TRACK_X, ALERT_TRACK_Y, ALERT_TRACK_W, ALERT_TRACK_H, 0x2A2230, ALERT_TRACK_H / 2);
+  alertSlideText = words(alertTrack, &font14, CK_DIM, ALERT_KNOB + 6, (ALERT_TRACK_H - lv_font_get_line_height(&font14)) / 2,
                          ALERT_TRACK_W - ALERT_KNOB - 12, "", LV_TEXT_ALIGN_CENTER);
-  alertKnob = panel(track, 3, 3, ALERT_KNOB, ALERT_KNOB, 0xECE2D2, ALERT_KNOB / 2);
+  alertKnob = panel(alertTrack, 3, 3, ALERT_KNOB, ALERT_KNOB, 0xECE2D2, ALERT_KNOB / 2);
   words(alertKnob, &font16, 0x1E1C24, 0, (ALERT_KNOB - lv_font_get_line_height(&font16)) / 2, ALERT_KNOB, LV_SYMBOL_BELL,
         LV_TEXT_ALIGN_CENTER);
+  for (int i = 0; i < 2; i++) {  // a pomodoro's: the first cream, the second plain
+    auto &b = alertPomoBtn[i];
+    b.box = panel(alertBox, 0, ALERT_POMO_Y, 100, ALERT_POMO_H, i ? CK_BTN : PO_CREAM, 14);
+    b.text = words(b.box, &font16, i ? CK_TEXT : PO_INK, 0, 0, 100, "", LV_TEXT_ALIGN_CENTER);
+    b.act = PA_NONE;
+    show(b.box, false);
+  }
   show(alertBox, false);
 }
 
-// big: "07:00" (digits and a colon only, or "--:--"); line: what rings; name: what a snooze will be called;
-// missed: for the home's chip if nobody stops it; alarm: its index, or -1
-static void alertStart(const char *big, const char *line, const char *name, const char *missed, int alarm) {
-  lv_obj_set_style_text_font(alertBig, *big == '-' ? &font48 : &fontDigits, 0);  // the big digits have no dash
-  say(alertBig, big);
-  say(alertLine, line);
-  say(alertSnoozeText, uiFrench ? "Rappel 9 min" : "Snooze 9 min");
-  say(alertSlideText, uiFrench ? "glisser pour arrêter " LV_SYMBOL_RIGHT : "slide to stop " LV_SYMBOL_RIGHT);
-  strlcpy(alertName, name, sizeof(alertName));
-  strlcpy(alertMissed, missed, sizeof(alertMissed));
-  alertAlarm = alarm;
-  lv_obj_set_x(alertKnob, 3);
+static void alertShow() {  // what every ring does as it comes up
   show(alertBox, true);
   lv_obj_move_foreground(alertBox);  // over the battery, the signal and any scene
   alertSince = millis();
@@ -322,13 +453,68 @@ static void alertStart(const char *big, const char *line, const char *name, cons
   uiLight();  // full brightness, even on a dark or dimmed screen
 }
 
+// big: "07:00" (digits and a colon only, or "--:--"); line: what rings; name: what a snooze will be called;
+// missed: for the home's chip if nobody stops it; alarm: its index, or -1
+static void alertStart(const char *big, const char *line, const char *name, const char *missed, int alarm) {
+  if (clockRinging && alertPomo) pomoRingDue = true;  // a pomodoro's end gives way, and rings again after
+  alertPomo = false;
+  lv_obj_set_style_text_font(alertBig, *big == '-' ? &font48 : &fontDigits, 0);  // the big digits have no dash
+  lv_obj_set_y(alertBig, 30);
+  lv_obj_set_height(alertBig, lv_font_get_line_height(&fontDigits));
+  say(alertBig, big);
+  say(alertLine, line);
+  say(alertSnoozeText, uiFrench ? "Rappel 9 min" : "Snooze 9 min");
+  say(alertSlideText, uiFrench ? "glisser pour arrêter " LV_SYMBOL_RIGHT : "slide to stop " LV_SYMBOL_RIGHT);
+  strlcpy(alertName, name, sizeof(alertName));
+  strlcpy(alertMissed, missed, sizeof(alertMissed));
+  alertAlarm = alarm;
+  lv_obj_set_x(alertKnob, 3);
+  show(alertSnoozeBox, true);
+  show(alertTrack, true);
+  for (auto &b : alertPomoBtn) show(b.box, false), b.act = PA_NONE;
+  alertShow();
+}
+
+// a pomodoro's end: its title (big, smaller if it would not fit), a line, and one or two buttons (text1 null: one)
+static void alertPomoStart(const char *title, const char *line, uint8_t act0, const char *text0, uint8_t act1, const char *text1) {
+  const lv_font_t *font = textWidth(title, &font48) <= SCREEN_W - 16 ? &font48 : &font24;
+  int lh = lv_font_get_line_height(font), n = text1 ? 2 : 1;
+  lv_obj_set_style_text_font(alertBig, font, 0);
+  lv_obj_set_height(alertBig, lh);
+  lv_obj_set_y(alertBig, ALERT_MID_Y - lh / 2);
+  say(alertBig, title);
+  say(alertLine, line);
+  show(alertSnoozeBox, false);
+  show(alertTrack, false);
+  static const int16_t X[2][2] = {{90, 0}, {20, 164}}, W[2] = {140, 136};
+  for (int i = 0; i < 2; i++) {
+    auto &b = alertPomoBtn[i];
+    b.act = i < n ? (i ? act1 : act0) : PA_NONE;
+    show(b.box, i < n);
+    if (i >= n) continue;
+    const char *text = i ? text1 : text0;
+    const lv_font_t *f = fitFont(text, W[n - 1] - 12);
+    b.x = X[n - 1][i], b.w = W[n - 1];
+    lv_obj_set_pos(b.box, b.x, ALERT_POMO_Y);
+    lv_obj_set_width(b.box, b.w);
+    lv_obj_set_style_text_font(b.text, f, 0);
+    lv_obj_set_size(b.text, b.w, lv_font_get_line_height(f));
+    lv_obj_set_y(b.text, (ALERT_POMO_H - lv_font_get_line_height(f)) / 2);
+    say(b.text, text);
+  }
+  *alertName = 0, *alertMissed = 0;
+  alertAlarm = -1;
+  alertPomo = true;
+  alertShow();
+}
+
 static void alertStop(bool missed) {
   if (!clockRinging) return;
   clockRinging = false;
   show(alertBox, false);
   lv_obj_set_x(alertKnob, 3);
   soundStop();
-  if (missed) {
+  if (missed && !alertPomo) {  // a pomodoro nobody answered goes quiet and goes on waiting: nothing is missed
     strlcpy(missedText, alertMissed, sizeof(missedText));
     if (alertAlarm >= 0 && alertAlarm < alarmCount) alarms[alertAlarm].missed = true;
   }
@@ -378,8 +564,19 @@ static void alertTick() {
 
 // Every touch while it rings. The knob follows a finger that came down on it (G_DRAG, a few times a second) and stops
 // the ring at the end of the track; short of it, it goes back. A finger already down when it rang does nothing.
+// A pomodoro's ring has only its buttons, for a tap.
 static void alertTouched(const Touched &t) {
   bool settling = millis() - alertSince < 800;
+  if (alertPomo) {
+    if (t.kind != G_TAP || settling) return;
+    for (auto &b : alertPomoBtn)
+      if (b.act != PA_NONE && t.x >= b.x - 6 && t.x < b.x + b.w + 6 && t.y >= ALERT_POMO_Y - 6 && t.y < ALERT_POMO_Y + ALERT_POMO_H + 6) {
+        uint8_t act = b.act;
+        alertStop(false);
+        return pomoDo(act);
+      }
+    return;
+  }
   bool fromKnob = t.x0 >= ALERT_TRACK_X - 8 && t.x0 < ALERT_TRACK_X + 3 + ALERT_KNOB + 10 && t.y0 >= ALERT_TRACK_Y - 8 &&
                   t.y0 < ALERT_TRACK_Y + ALERT_TRACK_H + 8;
   int run = t.x - t.x0;
@@ -397,9 +594,33 @@ static void alertTouched(const Touched &t) {
   }
 }
 
+// the ring of the pomodoro phase that ended: what comes next, and the buttons that start it
+static void pomoRing() {
+  char line[64];
+  const char *title = pomoEndTitle(pomo.ended), *start = uiFrench ? "Démarrer" : "Start focus";
+  if (pomo.ended == PH_FOCUS) {
+    bool last = pomo.done >= POMO_ROUNDS;
+    if (last)
+      snprintf(line, sizeof(line), uiFrench ? "Tour %d sur %d - place à la longue pause" : "Round %d of %d - time for a long break",
+               pomo.done, POMO_ROUNDS);
+    else
+      snprintf(line, sizeof(line), uiFrench ? "Tour %d sur %d - place à la pause" : "Round %d of %d - time for a break", pomo.done,
+               POMO_ROUNDS);
+    alertPomoStart(title, line, PA_START_BREAK, uiFrench ? "Faire la pause" : "Start break", PA_START_FOCUS,
+                   uiFrench ? "Sauter la pause" : "Skip break");
+  } else if (pomo.ended == PH_BREAK) {
+    snprintf(line, sizeof(line), uiFrench ? "Tour %d sur %d - au travail" : "Round %d of %d - time to focus", pomo.done + 1, POMO_ROUNDS);
+    alertPomoStart(title, line, PA_START_FOCUS, start, PA_NONE, nullptr);
+  } else {
+    snprintf(line, sizeof(line), uiFrench ? "%d tours finis - nouveau cycle" : "%d rounds done - a new cycle", POMO_ROUNDS);
+    alertPomoStart(title, line, PA_START_FOCUS, start, PA_NONE, nullptr);
+  }
+}
+
 static void wheelsTick();
 
-// ---- once per loop: the alarms (once a second), the timers, the ring, the stopwatch on screen, the wheels moving
+// ---- once per loop: the alarms (once a second), the timers, the pomodoro, the ring, the stopwatch on screen, the
+// wheels moving
 static void clockTick() {
   wheelsTick();
   uint32_t now = uiNow();
@@ -435,6 +656,8 @@ static void clockTick() {
       alertStart(big, line, name, name, -1);
     }
   }
+  if (pomo.state == PO_RUN && (int32_t)(millis() - pomo.end) >= 0) pomoFinish();
+  if (pomoRingDue && !clockRinging) pomoRingDue = false, pomoRing();  // after whatever rings now
   if (clockRinging) alertTick();
   static uint32_t watchDrawn = UINT32_MAX;  // the whole second last shown: redrawn only when it changes
   if (watch.run && watchText && uiPage == PAGE_ALARMS && watchNow() / 1000 != watchDrawn) {
@@ -456,7 +679,8 @@ static void scrollBar(lv_obj_t *p, int count, int rows, int at, int step) {  // 
   panel(p, 316, LIST_Y + (h - th) * at / (count - rows), 3, th, CK_DIM, 1);
 }
 
-static void railGlyph(lv_obj_t *pill, int tab, uint32_t c) {  // in a 46x30 pill: a bell, a clock, a stopwatch
+// in a 46x30 pill: a bell, a clock, a stopwatch, a tomato (its red and green, tinted as the others are)
+static void railGlyph(lv_obj_t *pill, int tab, uint32_t c) {
   const int cx = 23, cy = 15;
   if (tab == 0) {
     words(pill, &font16, c, 0, (30 - lv_font_get_line_height(&font16)) / 2, 46, LV_SYMBOL_BELL, LV_TEXT_ALIGN_CENTER);
@@ -464,23 +688,26 @@ static void railGlyph(lv_obj_t *pill, int tab, uint32_t c) {  // in a 46x30 pill
     outline(pill, cx - 9, cy - 9, 18, c);
     panel(pill, cx - 1, cy - 6, 2, 7, c, 1);
     panel(pill, cx - 1, cy - 1, 6, 2, c, 1);
-  } else {
+  } else if (tab == 2) {
     outline(pill, cx - 8, cy - 6, 16, c);
     panel(pill, cx - 2, cy - 10, 4, 3, c, 1);
     panel(pill, cx - 1, cy - 2, 2, 5, c, 1);
+  } else {
+    panel(pill, cx - 8, cy - 6, 16, 16, mixHex(CK_RED, c, 150), 8);
+    panel(pill, cx - 6, cy - 10, 12, 5, mixHex(PO_GREEN, c, 150), 2);
   }
 }
 
-// The rail: three entries, the one open lavender. Its words would not fit 62 px at a readable size: the open tab's
+// The rail: four entries, the one open lavender. Its words would not fit 62 px at a readable size: the open tab's
 // name is the title on the right.
 static void railBuild(lv_obj_t *p) {
   panel(p, 0, 0, RAIL_W, SCREEN_H, CK_RAIL, 0);
-  for (int i = 0; i < 3; i++) {
+  for (int i = 0; i < RAIL_TABS; i++) {
     bool on = i == clockTab;
     int y = RAIL_Y + i * RAIL_STEP;
     lv_obj_t *pill = panel(p, (RAIL_W - 46) / 2, y + (RAIL_H - 30) / 2, 46, 30, on ? LAV : CK_RAIL, 15);
     railGlyph(pill, i, on ? LAV_DARK : CK_DIM);
-    clockHit(0, y - 6, RAIL_W, RAIL_H + 12, CA_TAB, i);
+    clockHit(0, y - (RAIL_STEP - RAIL_H) / 2, RAIL_W, RAIL_STEP, CA_TAB, i);
   }
 }
 
@@ -721,7 +948,10 @@ static const int PICK_BOX_X = RAIL_W, PICK_BOX_Y = PICK_CY - 46, PICK_BOX_W = SC
 static const float PICK_PX = 34;  // px of finger per minute
 static struct { lv_obj_t *dot, *num; int value, size; uint8_t font, mix, opa; } pickSlot[PICK_SLOTS];
 static Wheel pickWheel = {TIMER_MIN, TIMER_MAX, false, PICK_PX, PK_STILL, 5, 5, 5, 5, -1000};
+static Wheel pomoWheel = {1, 90, false, PICK_PX, PK_STILL, 25, 25, 25, 25, -1000};  // the same circles, a pomodoro length
 static volatile bool pickLive = false;  // the circles are on screen: the touch task may start a slide over them
+
+static Wheel &pickActive() { return clockTab == 3 ? pomoWheel : pickWheel; }  // the wheel the circles show
 
 // asked by the touch task (main.cpp) once a finger has set off from x, y by dx, dy: does it turn a wheel? 1 the
 // timer's minutes (sideways over the row of circles, not the rail), 2 the alarm's (up or down over either wheel), 0 not
@@ -737,22 +967,22 @@ static void pickSettle() { timerPick = wheelSettle(pickWheel); }
 // a G_DRAG or G_DROP from the touch task: the wheel the finger came down on, at x0, y0, follows it
 static void clockSlide(const Touched &t) {
   if (edLive && editing >= 0) return wheelDrag(edWheel[t.x0 >= ED_SPLIT], t, t.y);
-  if (!pickLive || editing >= 0 || clockTab != 1) return;
-  wheelDrag(pickWheel, t, t.x);
+  if (!pickLive || editing >= 0 || (clockTab != 1 && !(clockTab == 3 && pomoEditing >= 0))) return;
+  wheelDrag(pickActive(), t, t.x);
 }
 
 // lays the seven circles out for the wheel's pos: the size, the colour and the font grow towards the middle
-static void pickerDraw() {
-  float pickPos = pickWheel.pos;
-  if (fabsf(pickPos - pickWheel.drawn) < 0.002f) return;
-  pickWheel.drawn = pickPos;
+static void pickerDraw(Wheel &w) {
+  float pickPos = w.pos;
+  if (fabsf(pickPos - w.drawn) < 0.002f) return;
+  w.drawn = pickPos;
   bool used[PICK_SLOTS] = {};
   int first = (int)floorf(pickPos) - 2;
   static const lv_font_t *const FONTS[3] = {&font14, &font24, &font48};
   char b[8];
   for (int i = first; i <= first + 5; i++) {
     float d = i - pickPos, a = fabsf(d);
-    if (i < TIMER_MIN || i > TIMER_MAX || a >= 3) continue;
+    if (i < w.lo || i > w.hi || a >= 3) continue;
     int s = ((i % PICK_SLOTS) + PICK_SLOTS) % PICK_SLOTS;  // a minute keeps its circle while it is on screen
     used[s] = true;
     auto &c = pickSlot[s];
@@ -800,9 +1030,10 @@ static void wheelsTick() {
   ticked = now;
   if (uiPage != PAGE_ALARMS) return;
   if (pickLive) {
-    wheelTick(pickWheel, now, dt);
-    timerPick = wheelShown(pickWheel);
-    pickerDraw();
+    Wheel &w = pickActive();
+    wheelTick(w, now, dt);
+    if (&w == &pickWheel) timerPick = wheelShown(w);
+    pickerDraw(w);
   }
   if (edLive && editing >= 0 && editing < alarmCount) {
     Alarm &a = alarms[editing];
@@ -815,10 +1046,8 @@ static void wheelsTick() {
   }
 }
 
-// how many minutes: the wheel, and Start under it
-static void pickerBuild(lv_obj_t *p) {
-  ckTitle(p, "Timer", "Minuteur");
-  if (pickWheel.mode == PK_STILL) wheelStop(pickWheel, timerPick);
+// the row of circles for a wheel, "min" under the middle one
+static void pickerCircles(lv_obj_t *p, Wheel &w) {
   lv_obj_t *box = panel(p, PICK_BOX_X, PICK_BOX_Y, PICK_BOX_W, PICK_BOX_H, 0, 0);  // the circles go under the rail
   lv_obj_set_style_bg_opa(box, LV_OPA_TRANSP, 0);
   for (auto &c : pickSlot) {
@@ -833,8 +1062,15 @@ static void pickerBuild(lv_obj_t *p) {
   for (int k = 0; k < 4; k++) clockHit(BODY_CX + DX[k] - 21, PICK_CY - 30, 42, 60, CA_PICK, STEP[k]);
   words(p, &font14, CK_DIM, BODY_CX - 40, PICK_CY - 40 + 54, 80, "min", LV_TEXT_ALIGN_CENTER);
   pickLive = true;
-  pickWheel.drawn = -1000;
-  pickerDraw();
+  w.drawn = -1000;
+  pickerDraw(w);
+}
+
+// how many minutes: the wheel, and Start under it
+static void pickerBuild(lv_obj_t *p) {
+  ckTitle(p, "Timer", "Minuteur");
+  if (pickWheel.mode == PK_STILL) wheelStop(pickWheel, timerPick);
+  pickerCircles(p, pickWheel);
   if (userTimers() < USER_TIMERS)
     clockButton(p, BODY_CX - 60, 150, 120, 40, 0xECE2D2, 0x1E1C24, &font16, uiFrench ? "Démarrer" : "Start", CA_START);
   else
@@ -925,6 +1161,104 @@ static void watchBuild(lv_obj_t *p) {
   }
 }
 
+// ---- the pomodoro's tab. Idle: the three lengths on a card (a tap puts one on the wheel), the rounds, Start focus.
+// Running, paused or waiting: a ring of what is left round the time, the phase, the rounds, two buttons at the bottom.
+static const int PO_CARD_Y = 32, PO_CARD_H = 74, PO_RING_D = 164, PO_RING_CY = 101, PO_BTN_Y = 192, PO_BTN_W = 112, PO_BTN_H = 40;
+
+static void pomoEditClose() {  // where the wheel will stop is the length, kept
+  if (pomoEditing < 0) return;
+  int v = constrain(wheelSettle(pomoWheel), 1, (int)POMO_HI[pomoEditing]);
+  if (v != pomoLen[pomoEditing]) pomoLen[pomoEditing] = v, pomoSave();
+  pomoEditing = -1;
+}
+
+// the rounds: done red, the focus going on orange, the rest dim
+static void pomoDots(lv_obj_t *p, int cx, int y, int d, int pitch) {
+  bool focusing = (pomo.state == PO_RUN || pomo.state == PO_PAUSED) && pomo.phase == PH_FOCUS;
+  int x = cx - ((POMO_ROUNDS - 1) * pitch + d) / 2;
+  for (int i = 0; i < POMO_ROUNDS; i++)
+    panel(p, x + i * pitch, y, d, d, i < pomo.done ? CK_RED : focusing && i == pomo.round - 1 ? CK_ACCENT : PO_DOT, d / 2);
+}
+
+static void pomoButton(lv_obj_t *p, int x, int w, uint32_t bg, uint32_t fg, const char *text, uint8_t act) {
+  clockButton(p, x, PO_BTN_Y, w, PO_BTN_H, bg, fg, fitFont(text, w - 12), text, CA_POMO, act);
+}
+
+static void pomoRefresh() {
+  if (!pomoTime) return;
+  uint32_t left = pomoLeft(), s = (left + 999) / 1000;
+  if (pomoArc) lv_arc_set_value(pomoArc, pomo.total ? (int16_t)((uint64_t)min(left, pomo.total) * 1000 / pomo.total) : 0);
+  char b[12];
+  snprintf(b, sizeof(b), "%02u:%02u", (unsigned)(s / 60), (unsigned)(s % 60));
+  say(pomoTime, b);
+}
+
+static void pomoIdleBuild(lv_obj_t *p) {
+  ckTitle(p, "Pomodoro", "Pomodoro");
+  static const int COL_W[3] = {98, 74, 74};  // the focus's French word is the longest
+  static const char *const LABEL[2][3] = {{"Focus", "Break", "Long"}, {"Concentration", "Pause", "Longue"}};
+  panel(p, BODY_X, PO_CARD_Y, BODY_W, PO_CARD_H, CK_CARD, 14);
+  char b[8];
+  for (int f = 0, x = BODY_X; f < 3; x += COL_W[f++]) {
+    snprintf(b, sizeof(b), "%d", pomoLen[f]);
+    words(p, &font24, f ? PO_GREEN : CK_RED, x, PO_CARD_Y + 12, COL_W[f], b, LV_TEXT_ALIGN_CENTER);
+    words(p, &font14, CK_DIM, x, PO_CARD_Y + 46, COL_W[f], LABEL[uiFrench][f], LV_TEXT_ALIGN_CENTER);
+    clockHit(x, PO_CARD_Y, COL_W[f], PO_CARD_H, CA_POMO_FIELD, f);
+  }
+  words(p, &font14, CK_DIM, RAIL_W, 116, SCREEN_W - RAIL_W, uiFrench ? "4 tours, puis une longue pause" : "4 rounds, then a long break",
+        LV_TEXT_ALIGN_CENTER);
+  pomoDots(p, BODY_CX, 141, 10, 18);
+  clockButton(p, BODY_CX - 80, 164, 160, 44, PO_CREAM, PO_INK, &font16, uiFrench ? "Démarrer" : "Start focus", CA_POMO, PA_START_FOCUS);
+}
+
+// one length on the wheel, Done under it
+static void pomoEditBuild(lv_obj_t *p) {
+  static const char *const NAME[2][3] = {{"Focus", "Break", "Long break"}, {"Concentration", "Pause", "Longue pause"}};
+  int f = pomoEditing;
+  ckTitle(p, NAME[0][f], NAME[1][f]);
+  pomoWheel.lo = 1, pomoWheel.hi = POMO_HI[f];
+  if (pomoWheel.mode == PK_STILL) wheelStop(pomoWheel, pomoLen[f]);
+  pickerCircles(p, pomoWheel);
+  clockButton(p, BODY_CX - 60, 150, 120, 40, LAV, LAV_DARK, &font16, uiFrench ? "OK" : "Done", CA_POMO_DONE);
+}
+
+static void pomoRunBuild(lv_obj_t *p) {
+  ckTitle(p, "Pomodoro", "Pomodoro");
+  char b[16];
+  snprintf(b, sizeof(b), "%d / %d", pomo.round, POMO_ROUNDS);
+  words(p, &font16, CK_DIM, 252, 28, 60, b, LV_TEXT_ALIGN_RIGHT);  // under the signal and the battery, clear of the ring
+  bool paused = pomo.state == PO_PAUSED, waiting = pomo.state == PO_WAIT;
+  pomoArc = progressArc(p, BODY_CX - PO_RING_D / 2, PO_RING_CY - PO_RING_D / 2, PO_RING_D, paused ? 0x6E7284 : pomoColor(pomo.phase));
+  lv_obj_set_style_arc_width(pomoArc, 8, LV_PART_MAIN);
+  lv_obj_set_style_arc_width(pomoArc, 8, LV_PART_INDICATOR);
+  int baseline = PO_RING_CY + 11;  // the digits' foot, so that they sit in the middle of the ring
+  pomoTime = words(p, &font48, paused ? CK_DIM : CK_TEXT, BODY_CX - 80, baseline - (font48.line_height - font48.base_line), 160, "",
+                   LV_TEXT_ALIGN_CENTER);
+  const char *name = waiting ? pomoEndTitle(pomo.phase) : pomoPhaseName(pomo.phase);
+  words(p, fitFont(name, 128), pomoColor(pomo.phase), BODY_CX - 64, PO_RING_CY + 17, 128, name, LV_TEXT_ALIGN_CENTER);
+  pomoDots(p, BODY_CX, PO_RING_CY + 43, 8, 16);
+  int left = BODY_CX - 4 - PO_BTN_W, right = BODY_CX + 4;
+  if (pomo.state == PO_RUN) {
+    pomoButton(p, left, PO_BTN_W, CK_BTN, CK_TEXT, "Pause", PA_PAUSE);
+    pomoButton(p, right, PO_BTN_W, CK_BTN, CK_TEXT, uiFrench ? "Passer" : "Skip", PA_SKIP);
+  } else if (paused) {
+    pomoButton(p, left, PO_BTN_W, PO_CREAM, PO_INK, uiFrench ? "Reprendre" : "Resume", PA_RESUME);
+    pomoButton(p, right, PO_BTN_W, CK_DEL, CK_DEL_TEXT, uiFrench ? "Arrêter" : "Stop", PA_STOP);
+  } else if (pomo.phase == PH_FOCUS) {  // waiting, after a focus
+    pomoButton(p, left, PO_BTN_W, PO_CREAM, PO_INK, uiFrench ? "Faire la pause" : "Start break", PA_START_BREAK);
+    pomoButton(p, right, PO_BTN_W, CK_BTN, CK_TEXT, uiFrench ? "Sauter la pause" : "Skip break", PA_START_FOCUS);
+  } else {  // waiting, after a break
+    pomoButton(p, BODY_CX - PO_BTN_W / 2, PO_BTN_W, PO_CREAM, PO_INK, uiFrench ? "Démarrer" : "Start focus", PA_START_FOCUS);
+  }
+  pomoRefresh();
+}
+
+static void pomoBuild(lv_obj_t *p) {
+  if (pomoEditing >= 0) pomoEditBuild(p);
+  else if (pomo.state == PO_IDLE) pomoIdleBuild(p);
+  else pomoRunBuild(p);
+}
+
 static bool pickerShown() {
   int e[MAX_TIMERS + 1];
   return timerPicking || !timerList(e);
@@ -940,6 +1274,8 @@ static uint32_t clockShape() {
       const BoardTimer &t = boardTimers[i];
       k |= (uint32_t)(t.used | t.paused << 1 | t.snooze << 2) << (10 + 3 * i);
     }
+  } else if (clockTab == 3) {
+    k |= (uint32_t)(pomo.state | pomo.phase << 2 | (pomoEditing + 1) << 4 | pomo.done << 6 | pomo.round << 9) << 8;
   }
   return k;
 }
@@ -951,6 +1287,7 @@ static void clockBuild() {
   lv_obj_clean(p);
   clockHitCount = 0;
   watchText = nullptr;
+  pomoArc = pomoTime = nullptr;
   for (auto &v : timerView) v = TimerRowView();
   if (editing >= alarmCount) editing = -1;
   if (editing >= 0 || clockTab != 1 || !pickerShown()) pickSettle();  // the minutes keep moving only if they are drawn again
@@ -961,12 +1298,14 @@ static void clockBuild() {
   railBuild(p);
   if (clockTab == 0) alarmsBuild(p);
   else if (clockTab == 1) pickerShown() ? pickerBuild(p) : timersBuild(p);
-  else watchBuild(p);
+  else if (clockTab == 2) watchBuild(p);
+  else pomoBuild(p);
 }
 
 static void drawClockApp() {
   if (!clockBuilt || clockShape() != clockShaped) clockBuild();
   if (clockTab == 1 && editing < 0) timersRefresh();
+  if (clockTab == 3 && editing < 0) pomoRefresh();
 }
 
 static void editorClose() {
@@ -983,7 +1322,17 @@ static void clockAct(uint8_t act, int arg) {
   switch (act) {
     case CA_TAB:  // a tab opens on its list (the Timer entry again: back to it from the picker)
       timerPicking = false;
+      pomoEditClose();
       clockTab = arg;
+      break;
+    case CA_POMO_FIELD:
+      if (arg >= 0 && arg < 3 && pomo.state == PO_IDLE) pomoEditing = arg;
+      break;
+    case CA_POMO_DONE:
+      pomoEditClose();
+      break;
+    case CA_POMO:
+      pomoDo(arg);
       break;
     case CA_ALARM:
       if (arg < alarmCount) editing = arg;
@@ -1053,7 +1402,7 @@ static void clockTapped(const Touched &t) {
   for (int i = clockHitCount - 1; i >= 0; i--) {  // the last drawn is on top
     const ClockHit &h = clockHits[i];
     if (t.x < h.x || t.x >= h.x + h.w || t.y < h.y || t.y >= h.y + h.h) continue;
-    if (h.act == CA_PICK) return wheelStep(pickWheel, h.arg, PICK_STEP_MS);  // the wheel slides there: nothing is built again
+    if (h.act == CA_PICK) return wheelStep(pickActive(), h.arg, PICK_STEP_MS);  // the wheel slides there: nothing is built again
     if (h.act == CA_HOUR || h.act == CA_MINUTE) return wheelStep(edWheel[h.act == CA_MINUTE], h.arg, PICK_STEP_MS);
     clockAct(h.act, h.arg);
     clockBuilt = false;
@@ -1064,8 +1413,8 @@ static void clockTapped(const Touched &t) {
 
 // sideways on the picker but not over the row (the row itself slides, clockSlide): five at a time, left for more
 static void clockSwipe(int dir) {
-  if (editing >= 0 || clockTab != 1 || !pickLive) return;
-  wheelStep(pickWheel, dir * 5, PICK_SWIPE_MS);
+  if (editing >= 0 || (clockTab != 1 && clockTab != 3) || !pickLive) return;
+  wheelStep(pickActive(), dir * 5, PICK_SWIPE_MS);
 }
 
 static void clockScroll(int by) {  // up and down over a list longer than the screen
@@ -1078,14 +1427,16 @@ static void clockScroll(int by) {  // up and down over a list longer than the sc
   drawClockApp();
 }
 
-// what Back closes inside the app before it leaves: the editor, or the picker over running timers
+// what Back closes inside the app before it leaves: the editor, the picker over running timers, a pomodoro length's
+// wheel
 static bool clockInner() {
   int e[MAX_TIMERS + 1];
-  return editing >= 0 || (clockTab == 1 && timerPicking && timerList(e));
+  return editing >= 0 || (clockTab == 1 && timerPicking && timerList(e)) || (clockTab == 3 && pomoEditing >= 0);
 }
 
 static void clockBackInner() {
   if (editing >= 0) editorClose();
+  else if (pomoEditing >= 0) pomoEditClose();
   else timerPicking = false;
   clockBuilt = false;
 }
@@ -1093,6 +1444,7 @@ static void clockBackInner() {
 static void clockEnter() {
   *missedText = 0;  // seen
   editing = -1;
+  pomoEditClose();
   timerPicking = false;
   pickSettle();
   editorSettle();
@@ -1101,6 +1453,7 @@ static void clockEnter() {
 
 static void clockLeave() {
   editorClose();
+  pomoEditClose();  // the pomodoro itself goes on counting
   timerPicking = false;
   pickLive = false;
   edLive = false;
@@ -1109,11 +1462,13 @@ static void clockLeave() {
   lv_obj_clean(pageBox[PAGE_ALARMS]);  // nothing kept while away
   clockHitCount = 0;
   watchText = nullptr;
+  pomoArc = pomoTime = nullptr;
   for (auto &v : timerView) v = TimerRowView();
   clockBuilt = false;
 }
 
 static void clockBegin() {
   alarmsLoad();
+  pomoLoad();
   alertBegin();
 }

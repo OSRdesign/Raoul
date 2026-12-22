@@ -6,7 +6,7 @@
 
 static void uiTurnTo(int page);
 static bool uiNight();
-static uint32_t clockChip(char *out, size_t n, int width);  // clock.h: what the chip says, and in which colour
+static uint32_t clockChip(char *out, size_t n, int width, uint32_t *dot);  // clock.h: what the chip says, its colour, a dot's
 
 static const int LAUNCH_PAGES = 2, LAUNCH_ICONS = 4;  // apps per page, in one row
 static const int CARD_X = 12, CARD_Y = 22, CARD_W = 104, CARD_H = 110, MASCOT_PX = 64;
@@ -27,7 +27,7 @@ static const LaunchApp LAUNCH_APPS[APP_COUNT] = {
 
 static int launchAt = 0;  // the page of the home on screen
 static lv_obj_t *launchGroup[LAUNCH_PAGES], *launchDot[LAUNCH_PAGES], *appName[APP_COUNT];
-static lv_obj_t *homeMascot, *homeMood, *homeClock, *homeDate, *chipText, *notesBadge, *notesBadgeText, *gestureBar;
+static lv_obj_t *homeMascot, *homeMood, *homeClock, *homeDate, *chipText, *chipBell, *chipDot, *notesBadge, *notesBadgeText, *gestureBar;
 
 // LVGL keeps the pointers: the points are static. The icons are 44 px, their middle at 22.
 static const lv_point_t SUN_RAYS[4][2] = {{{22, 9}, {22, 35}}, {{9, 22}, {35, 22}}, {{13, 13}, {31, 31}}, {{31, 13}, {13, 31}}};
@@ -103,7 +103,9 @@ static void launchBegin() {
   homeClock = words(g, &font48, 0xEBEEF5, INFO_X, 18, INFO_W, "--:--");
   homeDate = words(g, &font14, 0x8C94A5, INFO_X + 2, 68, INFO_W, "");
   lv_obj_t *chip = panel(g, INFO_X, 90, INFO_W, 36, 0x181C24, 18);  // the next alarm or the running timer
-  words(chip, &font14, 0xFFCC40, 12, 10, 20, LV_SYMBOL_BELL);
+  chipBell = words(chip, &font14, 0xFFCC40, 12, 10, 20, LV_SYMBOL_BELL);
+  chipDot = panel(chip, 14, 13, 10, 10, 0xFF5A5A, 5);  // in the bell's place while a pomodoro shows: its phase's colour
+  show(chipDot, false);
   chipText = words(chip, &font14, 0xEBEEF5, 36, 10, INFO_W - 48, "");
   for (int i = 0; i < APP_COUNT; i++)
     appIcon(launchGroup[i / LAUNCH_ICONS], i, CELL_X + i % LAUNCH_ICONS * CELL_W + CELL_W / 2);
@@ -163,10 +165,13 @@ static void drawLaunch() {
   say(homeMood, moodWords());
 
   char b[64];
-  static uint32_t chipColor = 0;
-  uint32_t color = clockChip(b, sizeof(b), INFO_W - 48);  // the next alarm and the soonest timer, the board's or the hub's
+  static uint32_t chipColor = 0, dotColor = 0;
+  uint32_t dot, color = clockChip(b, sizeof(b), INFO_W - 48, &dot);  // the next alarm, the soonest timer or pomodoro
   say(chipText, b);
   if (color != chipColor) chipColor = color, lv_obj_set_style_text_color(chipText, lv_color_hex(color), 0);
+  if (dot && dot != dotColor) dotColor = dot, lv_obj_set_style_bg_color(chipDot, lv_color_hex(dot), 0);
+  reveal(chipDot, dot != 0);
+  reveal(chipBell, dot == 0);
 
   reveal(notesBadge, noteNew > 0);
   snprintf(b, sizeof(b), noteNew > 9 ? "9+" : "%d", noteNew);
