@@ -668,6 +668,7 @@ static void gestures() {
     else if (t.kind == G_HOME || t.kind == G_BACK) uiBack(t.kind == G_HOME);
     else if (t.kind == G_SHADE) shadeShow();
     else if (uiPage == PAGE_LAUNCH && t.kind == G_LEFT) launchAt = min(launchAt + 1, LAUNCH_PAGES - 1);
+    else if (uiPage == PAGE_LAUNCH && t.kind == G_RIGHT && !launchAt) uiTurnTo(PAGE_FACE);  // Raoul, big
     else if (uiPage == PAGE_LAUNCH && t.kind == G_RIGHT) launchAt = max(launchAt - 1, 0);
     else if (uiPage == PAGE_ALARMS && (t.kind == G_LEFT || t.kind == G_RIGHT)) clockSwipe(t.kind == G_LEFT ? 1 : -1);
     else if (t.kind == G_LEFT || t.kind == G_RIGHT) {}  // sideways in an app is nothing: the edges lead out

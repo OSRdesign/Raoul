@@ -1,6 +1,7 @@
-// The home of the Freenove board (PAGE_LAUNCH): Raoul's card, the time, one chip, the apps on two pages, the mic.
-// Up from the bottom edge comes back here from anywhere; a sideways swipe changes its page. The apps are the other
-// pages. Nothing here is a widget: the card and the chip only show, the icons open, the mic talks to Raoul.
+// The home of the Freenove board (PAGE_LAUNCH): Raoul's card, the time, one chip, the apps on two pages.
+// Up from the bottom edge comes back here from anywhere; a sideways swipe changes its page, and right on the first
+// page (not from the left edge) opens his face, big (PAGE_FACE). The apps are the other pages. Nothing here is a
+// widget: a tap on Raoul's card talks to him (the hub listens as for the wake word), the chip only shows, the icons open.
 // Included by pages.h (Freenove only), after the helpers it draws with.
 #pragma once
 
@@ -11,8 +12,9 @@ static uint32_t clockChip(char *out, size_t n, int width, uint32_t *dot);  // cl
 static const int LAUNCH_PAGES = 2, LAUNCH_ICONS = 4;  // apps per page, in one row
 static const int CARD_X = 12, CARD_Y = 22, CARD_W = 104, CARD_H = 110, MASCOT_PX = 64;
 static const int INFO_X = 124, INFO_W = 184;                             // the time, the date and the chip
-static const int ICON_Y = 140, ICON_PX = 44, CELL_X = 8, CELL_W = 76;    // the row of apps
-static const int ORB_X = 141, ORB_Y = 198, ORB_PX = 38;                  // the mic, bottom centre
+static const int ICON_Y = 152, ICON_PX = 44, CELL_X = 8, CELL_W = 76;    // the row of apps
+static const int DOTS_Y = 141;                                           // the page dots, between the card and the apps
+static const uint32_t CARD_BG = 0x181C24, CARD_PRESSED = 0x2C323E;
 
 enum { APP_NOTES, APP_CLOCK, APP_WEATHER, APP_HOME, APP_CLAUDE, APP_SETTINGS, APP_COUNT };
 struct LaunchApp { const char *en, *fr; uint32_t top, bottom; int page; };  // page -1: the hub shows it
@@ -27,7 +29,8 @@ static const LaunchApp LAUNCH_APPS[APP_COUNT] = {
 
 static int launchAt = 0;  // the page of the home on screen
 static lv_obj_t *launchGroup[LAUNCH_PAGES], *launchDot[LAUNCH_PAGES], *appName[APP_COUNT];
-static lv_obj_t *homeMascot, *homeMood, *homeClock, *homeDate, *chipText, *chipBell, *chipDot, *notesBadge, *notesBadgeText, *gestureBar;
+static uint32_t cardLitUntil = 0;  // a tap on the card lights it a moment (launchMascot puts it back)
+static lv_obj_t *homeCard, *homeMascot, *homeMood, *homeClock, *homeDate, *chipText, *chipBell, *chipDot, *notesBadge, *notesBadgeText, *gestureBar;
 
 // LVGL keeps the pointers: the points are static. The icons are 44 px, their middle at 22.
 static const lv_point_t SUN_RAYS[4][2] = {{{22, 9}, {22, 35}}, {{9, 22}, {35, 22}}, {{13, 13}, {31, 31}}, {{31, 13}, {13, 31}}};
@@ -91,12 +94,13 @@ static void appIcon(lv_obj_t *parent, int i, int cx) {
 
 static void launchBegin() {
   lv_obj_t *p = pageBox[PAGE_LAUNCH];
-  for (auto &g : launchGroup) {  // what each page of the home holds; the dots and the mic are on both
+  for (auto &g : launchGroup) {  // what each page of the home holds; the dots are on both
     g = panel(p, 0, 0, SCREEN_W, SCREEN_H, 0x07090D, 0);
     lv_obj_set_style_bg_opa(g, LV_OPA_TRANSP, 0);
   }
   lv_obj_t *g = launchGroup[0];
-  lv_obj_t *card = panel(g, CARD_X, CARD_Y, CARD_W, CARD_H, 0x181C24, 16);  // Raoul: how he is, nothing to tap
+  lv_obj_t *card = homeCard = panel(g, CARD_X, CARD_Y, CARD_W, CARD_H, CARD_BG, 16);  // Raoul: how he is; tap: talk
+  micGlyph(card, CARD_W - 14, 16, false, 0x5A6272);  // small and dim, in the corner: the card listens
   words(card, &font16, 0xEBEEF5, 0, 70, CARD_W, "Raoul", LV_TEXT_ALIGN_CENTER);
   homeMood = words(card, &font14, 0x8C94A5, 2, 90, CARD_W - 4, "", LV_TEXT_ALIGN_CENTER);
   homeMascot = lv_img_create(card);  // the face's own frames, small (launchMascot); the card bounds what a frame redraws
@@ -113,9 +117,7 @@ static void launchBegin() {
   notesBadge = panel(g, bx, ICON_Y - 5, 22, 18, 0xFF5F5F, 9);
   notesBadgeText = words(notesBadge, &font14, 0xFFFFFF, 0, (18 - lv_font_get_line_height(&font14)) / 2, 22, "", LV_TEXT_ALIGN_CENTER);
   show(notesBadge, false);
-  for (auto &d : launchDot) d = panel(p, 150, 135, 5, 5, 0x464C5A, 3);
-  lv_obj_t *orb = panel(p, ORB_X, ORB_Y, ORB_PX, ORB_PX, 0xB0C4FF, ORB_PX / 2);  // tap: talk to Raoul
-  micGlyph(orb, ORB_PX / 2, ORB_PX / 2 - 1, false, 0x14245A);
+  for (auto &d : launchDot) d = panel(p, 150, DOTS_Y, 5, 5, 0x464C5A, 3);
   show(launchGroup[1], false);
 
   // the bar that says "swipe up from here", on top of every screen with the signal and the battery
@@ -143,7 +145,7 @@ static void drawLaunch() {
     for (int i = 0; i < LAUNCH_PAGES; i++) {
       bool on = i == launchAt;
       show(launchGroup[i], on);
-      lv_obj_set_pos(launchDot[i], x, 135);
+      lv_obj_set_pos(launchDot[i], x, DOTS_Y);
       lv_obj_set_size(launchDot[i], on ? 10 : 5, 5);
       lv_obj_set_style_bg_color(launchDot[i], lv_color_hex(on ? 0xEBEEF5 : 0x464C5A), 0);
       x += (on ? 10 : 5) + 5;
@@ -178,8 +180,10 @@ static void drawLaunch() {
   say(notesBadgeText, b);
 }
 
-// the face's current frame, small, in the card: from uiTick, as the old clock page did
+// the face's current frame, small, in the card: from uiTick, as the old clock page did; and the card's press let go
 static void launchMascot() {
+  if (cardLitUntil && (int32_t)(millis() - cardLitUntil) >= 0)
+    cardLitUntil = 0, lv_obj_set_style_bg_color(homeCard, lv_color_hex(CARD_BG), 0);
   static int small = -1;
   int size = frames[0].header.w;
   if (!size) return;
@@ -189,8 +193,12 @@ static void launchMascot() {
 }
 
 static void launchTapped(const Touched &t) {
-  if (t.y >= ORB_Y - 4 && t.x >= ORB_X - 14 && t.x < ORB_X + ORB_PX + 14) return uiSend("talk");  // the hub listens
-  if (t.y < ICON_Y - 6 || t.y >= ICON_Y + ICON_PX + 22 || t.x < CELL_X) return;  // the card, the time, the chip: to see
+  if (!launchAt && t.x >= CARD_X && t.x < CARD_X + CARD_W && t.y >= CARD_Y && t.y < CARD_Y + CARD_H) {  // Raoul's card
+    lv_obj_set_style_bg_color(homeCard, lv_color_hex(CARD_PRESSED), 0);
+    cardLitUntil = millis() + 200;
+    return uiSend("talk");  // the hub listens, as for the wake word
+  }
+  if (t.y < ICON_Y - 6 || t.y >= ICON_Y + ICON_PX + 22 || t.x < CELL_X) return;  // the time, the chip: to see
   int cell = (t.x - CELL_X) / CELL_W, app = launchAt * LAUNCH_ICONS + cell;
   if (cell >= LAUNCH_ICONS || app >= APP_COUNT) return;
   if (LAUNCH_APPS[app].page < 0) return uiSend("forecast 1");
