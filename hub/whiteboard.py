@@ -11,13 +11,18 @@ change said in card.notes so the model learns the limits), encoded to the RWB1 b
     chunks = list(card.image_chunks()) # the 'w' frames' payloads, if the card has images
     card.preview("card.png")           # one 320x240 screen; card.preview_sheet(...) the whole card
 
-Text wrapping (the preview's rule, for the firmware to copy): a text body is split into paragraphs at "\\n"; each
-paragraph into words at spaces; words are added to a line while the line, measured in the 14 px body font, is at most
-the block's text width (WRAP_TEXT = 296 px for a text block on the 320 px screen; list items and steps are indented,
-so WRAP_LIST = 270 and WRAP_STEP = 256). A word wider than a whole line is broken after its last character that fits.
-Lines are LINE = 18 px apart. One-line fields (titles, headings, cells, keys, values, chips) are cut with "\u2026".
+Text is measured with the board's own fonts (fontmetrics.py, made by make_fontmetrics.py from the firmware's font
+tables: Montserrat Medium's advances and kerning, the accented letters behind it), and wrapped as the board's LVGL wraps
+it (lv_txt_get_next_line, copied below): a text body breaks at "\\n", and a line ends after the last word that fits
+the block's text width (WRAP_TEXT = 296 px for a text block on the 320 px screen; list items and steps are indented, so
+WRAP_LIST = 270 and WRAP_STEP = 256), a word ending at a space or after one of , . ; : - _ ; a word wider than a
+whole line is broken before its first character that does not fit. Lines are LINE = 18 px apart, in the 14 px font.
+One-line fields (titles, headings, cells, keys, values, chips) are cut by LVGL with "..." (LV_LABEL_LONG_DOT, copied
+in ellipsize()). Every string is first made of characters the board's font has (board_text()): the rest are replaced.
 """
-import os, re, struct, zlib
+import os, re, struct, unicodedata, zlib
+
+import fontmetrics
 
 VERSION = 1
 MAX_BYTES = 16384       # one encoded card
@@ -103,6 +108,89 @@ def _clean(s, lines):
         return " ".join(s.split())
     s = "\n".join(" ".join(x.split()) for x in s.split("\n"))
     return re.sub(r"\n{3,}", "\n\n", s).strip("\n")
+
+
+# ---- the board's fonts: font14, font16 and font24 of the firmware (common/accents.h), measured as LVGL measures
+class _Font:
+    def __init__(self, size, f):
+        self.size, self.line_height, self.base_line = size, f["line_height"], f["base_line"]
+        self.adv = {**f["adv"], **f["symbol_adv"]}  # 1/16 px
+        self.fallback = f["fallback_adv"]           # the accented letters: another font, never kerned
+        self.kern = {a + b: v for a, (rights, values) in f["kern"].items() for b, v in zip(rights, values)}
+
+    def glyph(self, c, nxt=""):
+        """lv_font_get_glyph_width(): whole pixels, kerned with the next letter when both are Montserrat's."""
+        a = self.adv.get(c)
+        if a is not None:
+            return (a + (self.kern.get(c + nxt, 0) if nxt else 0) + 8) >> 4
+        a = self.fallback.get(c)
+        if a is not None:
+            return (a + 8) >> 4
+        o = ord(c)  # not in the font: LVGL draws a box (LV_USE_FONT_PLACEHOLDER), or nothing for these
+        return 0 if o < 0x20 or o in (0xF8FF, 0x200C) else self.line_height // 2 + 2
+
+    def width(self, s, i=0, j=None):
+        """lv_txt_get_width() of s[i:j]; its last letter kerned with the one after it, as LVGL reads on."""
+        j = len(s) if j is None else j
+        return sum(self.glyph(s[k], s[k + 1] if k + 1 < len(s) else "") for k in range(i, j))
+
+
+FONTS = {size: _Font(size, f) for size, f in fontmetrics.FONTS.items()}
+ROLE_SIZE = {"body": 14, "strong": 16, "title": 24}
+SYMBOLS = frozenset(map(chr, fontmetrics.SYMBOLS))
+# what every size of the board's font can draw, its LV_SYMBOL_ glyphs left out
+COVERED = frozenset.intersection(*(frozenset(f.adv) | frozenset(f.fallback) for f in FONTS.values())) - SYMBOLS
+
+
+# ---- characters: only what the board's font has reaches a card
+_PLAIN = {  # for characters the font lacks; used only when the font lacks them
+    "\u2018": "'", "\u2019": "'", "\u201a": "'", "\u201b": "'", "\u2032": "'", "\u02bc": "'", "\u02b9": "'",
+    "\u201c": '"', "\u201d": '"', "\u201e": '"', "\u201f": '"', "\u2033": '"', "\u02ba": '"',
+    "\u00ab": '"', "\u00bb": '"', "\u2039": "<", "\u203a": ">",
+    "\u2010": "-", "\u2011": "-", "\u2012": "-", "\u2013": "-", "\u2014": "-", "\u2015": "-", "\u2212": "-",
+    "\u2043": "-", "\u2022": "-", "\u2023": "-", "\u2219": "-", "\u25e6": "-", "\u25aa": "-", "\u25cf": "-",
+    "\u00b7": "-", "\u2026": "...", "\u00d7": "x", "\u2715": "x", "\u2716": "x", "\u2a2f": "x", "\u00f7": "/",
+    "\u2044": "/", "\u2215": "/", "\u2192": "->", "\u27f6": "->", "\u21d2": "=>", "\u2190": "<-", "\u27f5": "<-",
+    "\u21d0": "<=", "\u2194": "<->", "\u21d4": "<=>", "\u2191": "^", "\u2193": "v", "\u2264": "<=", "\u2265": ">=",
+    "\u2260": "!=", "\u2248": "~", "\u2122": "TM", "\u00a9": "(c)", "\u00ae": "(R)", "\u20ac": "EUR",
+    "\u0152": "OE", "\u0153": "oe",
+}
+_GONE = re.compile("[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\u20e3"
+                   "\u3164\ufe00-\ufe0f\ufeff\uffa0\U0001f3fb-\U0001f3ff\U000e0000-\U000e0fff]")  # invisible: dropped
+
+
+def board_text(s):
+    """s made of characters the board's font has, and how many it could not show as they are: typographic ones
+    become their plain look ("\u2019" ', "\u2014" -, "\u2026" ..., "\u2192" ->), invisible ones go, odd spaces are spaces,
+    a letter the font lacks loses its accent ("\u0101" a), and anything else (emoji, other scripts, the board's own
+    symbols) is "?". The same string again is unchanged."""
+    s = _GONE.sub("", unicodedata.normalize("NFC", s))
+    if all(c in COVERED or c == "\n" for c in s):
+        return s, 0
+    out, n = [], 0
+    for c in s:
+        if c in COVERED or c == "\n":
+            out.append(c)
+            continue
+        cat = unicodedata.category(c)
+        if cat == "Zs":
+            out.append(" ")
+            continue
+        if cat in ("Cc", "Cf", "Mn", "Me", "Zl", "Zp"):
+            continue
+        n += 1
+        plain = _PLAIN.get(c)
+        if plain is None or not all(x in COVERED for x in plain):
+            plain = "".join(x for x in unicodedata.normalize("NFKD", c) if not unicodedata.combining(x))
+            if not plain.strip() or not all(x in COVERED for x in plain):
+                plain = "?"
+        out.append(plain)
+    return "".join(out), n
+
+
+def _unshown_note(n):
+    return (f"{n} character{'s' if n > 1 else ''} the screen cannot show {'were' if n > 1 else 'was'} replaced "
+            "(it has ASCII and the Latin-1 accents; no emoji, curly quotes, long dashes or other symbols)")
 
 
 def _int(v):
@@ -264,64 +352,124 @@ HDR = 26                # header bar
 TOP = HDR + 4           # where the first block starts
 LINE = 18               # body text line pitch
 WRAP_TEXT, WRAP_LIST, WRAP_STEP = 296, 270, 256   # on the 320 px screen; see the module's doc
-ROLES = {"body": ("segoeui.ttf", "DejaVuSans.ttf", 14), "strong": ("seguisb.ttf", "DejaVuSans-Bold.ttf", 16),
-         "title": ("seguisb.ttf", "DejaVuSans-Bold.ttf", 24)}
+DY = {"body": 2, "strong": 2, "title": 4}           # board.h wbLabel: a label's text sits this much below its y
+BREAK = " ,.;:-_"                                    # LV_TXT_BREAK_CHARS
+# The preview draws with the board's own Montserrat Medium when the firmware's LVGL is here (its build's libdeps);
+# else with Segoe UI or DejaVu Sans, each glyph still where the board puts it.
+MONTSERRAT = ("firmware_core2/.pio/libdeps/core2/lvgl/scripts/built_in_font/Montserrat-Medium.ttf",
+              "firmware/.pio/libdeps/*/lvgl/scripts/built_in_font/Montserrat-Medium.ttf")
+ROLES = {"body": ("segoeui.ttf", "DejaVuSans.ttf"), "strong": ("seguisb.ttf", "DejaVuSans-Bold.ttf"),
+         "title": ("seguisb.ttf", "DejaVuSans-Bold.ttf")}
 FONT_DIRS = ("C:/Windows/Fonts", "/usr/share/fonts/truetype/dejavu", "/usr/share/fonts/TTF", "/usr/share/fonts/dejavu")
-_fonts, _measure = {}, []
+_fonts = {}
+
+
+def montserrat():
+    """The path of the board's TTF, or None."""
+    import glob
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return next((p for pat in MONTSERRAT for p in sorted(glob.glob(os.path.join(root, pat)))), None)
 
 
 def font(role, scale=SC):
+    """The PIL font the preview draws a role with (its metrics are not used: see _Font)."""
     if (role, scale) not in _fonts:
         from PIL import ImageFont
-        win, other, size = ROLES[role]
-        paths = [os.path.join(d, f) for d in FONT_DIRS for f in (win, other)]
-        path = next((p for p in paths if os.path.exists(p)), None)
+        size = ROLE_SIZE[role]
+        path = montserrat() or next((p for p in (os.path.join(d, f) for d in FONT_DIRS for f in ROLES[role])
+                                     if os.path.exists(p)), None)
         _fonts[role, scale] = ImageFont.truetype(path, size * scale) if path else ImageFont.load_default(size * scale)
     return _fonts[role, scale]
 
 
 def text_width(s, role="body"):
-    """Width in screen pixels."""
-    if not _measure:
-        from PIL import Image, ImageDraw
-        _measure.append(ImageDraw.Draw(Image.new("L", (1, 1))))
-    return _measure[0].textlength(s, font=font(role)) / SC
+    """Width in screen pixels, as the board measures it (lv_txt_get_width): a whole number."""
+    return FONTS[ROLE_SIZE[role]].width(s)
+
+
+def _next_word(f, t, i, max_w, force):
+    """lv_txt_get_next_word() at t[i]: (how many letters to take, their width). A word ends before a space, a newline
+    or a break character, which is a word of its own; a word that does not fit is taken only when it starts the
+    line (force), cut before its first letter that does not fit."""
+    n, j, cur, word_len, brk, word_w, at_break = len(t), i, 0, 0, None, 0, False
+    while j < n:
+        c = t[j]
+        word_len += 1
+        cur += f.glyph(c, t[j + 1] if j + 1 < n else "")
+        if brk is None and cur > max_w:
+            brk = j
+        if c in "\n\r" or c in BREAK:
+            if j == i and brk is None:
+                word_w = cur
+            word_len -= 1
+            at_break = True
+            break
+        if brk is None:
+            word_w = cur
+        j += 1
+    if brk is None:
+        if word_len == 0 and at_break:
+            j += 1
+        return j - i, word_w
+    return (brk - i, word_w) if force else (0, 0)
+
+
+def _next_line(f, t, start, max_w):
+    """_lv_txt_get_next_line(): where the line starting at t[start] ends (its newline included)."""
+    i = start
+    while i < len(t) and max_w > 0:
+        take, w = _next_word(f, t, i, max_w, i == start)
+        max_w -= w
+        if not take:
+            break
+        i += take
+        if t[start] in "\n\r":
+            break
+        if i < len(t) and t[i] in "\n\r":
+            i += 1
+            break
+    return i if i > start else start + 1  # always a letter at least
+
+
+def lines_of(t, width, role="body"):
+    """[(start, end)] of the lines LVGL wraps t into at that width (lv_txt_get_size counts these)."""
+    f, spans, s = FONTS[ROLE_SIZE[role]], [], 0
+    while s < len(t):
+        e = _next_line(f, t, s, width)
+        spans.append((s, e))
+        s = e
+    if not spans or t[-1] in "\n\r":
+        spans.append((len(t), len(t)))
+    return spans
 
 
 def wrap(text, width, role="body"):
-    """The lines of a text body at that width: the rule in the module's doc."""
-    lines = []
-    for para in text.split("\n"):
-        line = ""
-        for word in para.split():
-            joined = f"{line} {word}" if line else word
-            if text_width(joined, role) <= width:
-                line = joined
-                continue
-            if line:
-                lines.append(line)
-            while text_width(word, role) > width and len(word) > 1:
-                k = 1
-                while k < len(word) and text_width(word[:k + 1], role) <= width:
-                    k += 1
-                lines.append(word[:k])
-                word = word[k:]
-            line = word
-        lines.append(line)
-    return lines
+    """The lines of a text body at that width, as the board draws them (their newline left out)."""
+    return [text[s:e - 1] if e > s and text[e - 1] == "\n" else text[s:e] for s, e in lines_of(text, int(width), role)]
 
 
-def ellipsize(s, width, role="body"):
-    if text_width(s, role) <= width:
+def ellipsize(s, width, role="body", align="l"):
+    """What a one-line label `width` px wide shows of s: LVGL's LV_LABEL_LONG_DOT. s wraps there; with more than one
+    line, the first line keeps its letters up to the one that would end past width minus three dots, or up to its
+    last letter, and that letter and those after it become "..."."""
+    width, f = max(int(width), 1), FONTS[ROLE_SIZE[role]]
+    spans = lines_of(s, width, role)
+    if len(spans) < 2:
         return s
-    lo, hi = 0, len(s)
-    while lo < hi:  # the longest start that fits with its ellipsis
-        mid = (lo + hi + 1) // 2
-        if text_width(s[:mid].rstrip() + "\u2026", role) <= width:
-            lo = mid
-        else:
-            hi = mid - 1
-    return s[:lo].rstrip() + "\u2026"
+    s0, e0 = spans[0]
+    if len(s) <= 3:
+        return s[s0:e0]  # LVGL does not dot so short a text: its first line shows
+    x, px = 0, width - 3 * f.glyph(".", ".")
+    if align != "l":
+        lw = f.width(s, s0, e0)
+        x = width // 2 - lw // 2 if align == "c" else width - lw
+    k = s0
+    while k < e0:
+        gw = f.glyph(s[k], s[k + 1] if k + 1 < len(s) else "")
+        if px < x + gw or k + 1 == e0:
+            break
+        x, k = x + gw, k + 1
+    return s[:min(k, len(s) - 3)] + "..."
 
 
 class _Pen:
@@ -343,14 +491,26 @@ class _Pen:
         s = str(n)
         w = max(18, text_width(s) + 6)
         self.rect(x, y, w, 18, "disc", 9)
-        self.text(x + w / 2, y, s, "body", "accent", "c")
+        self.text(x, y, s, "body", "accent", "c", w)
 
-    def text(self, x, y, s, role="body", colour="normal", align="l"):
-        if self.d:
-            w = text_width(s, role)
-            x = x - w / 2 if align == "c" else x - w if align == "r" else x
+    def text(self, x, y, s, role="body", colour="normal", align="l", box=0):
+        """One line of a label at (x, y), as the board draws it: aligned in a box `box` px wide ("c" or "r"), each
+        glyph at LVGL's pen position, the baseline where the board's font has it."""
+        if self.d and s:
+            f = FONTS[ROLE_SIZE[role]]
+            if align != "l":
+                x += (box - f.width(s)) // 2 if align == "c" else box - f.width(s)
+            base = y + DY[role] + f.line_height - f.base_line
             fill = colour if isinstance(colour, tuple) else tone_colour(colour)
-            self.d.text((x * SC, y * SC), s, font=font(role), fill=fill)
+            face = font(role)
+            for k, c in enumerate(s):
+                if c in COVERED or c in SYMBOLS:
+                    if not c.isspace():
+                        self.d.text((x * SC, base * SC), c, font=face, fill=fill, anchor="ls")
+                elif f.glyph(c):  # LVGL's placeholder: a box half the line high, for a letter its font lacks
+                    self.d.rectangle([x * SC, (base - f.line_height) * SC, (x + f.line_height // 2) * SC - 1,
+                                      base * SC - 1], outline=fill, width=SC)
+                x += f.glyph(c, s[k + 1] if k + 1 < len(s) else "")
 
     def paste(self, im, x, y):
         if self.canvas is not None:
@@ -362,7 +522,7 @@ class Card:
     """A card: its title (the header bar and the history list), an id (the same id replaces a live card), blocks."""
 
     def __init__(self, title="", id=None):
-        self.notes, self.blocks, self.pixels, self.flags, self._n = [], [], {}, 0, 0
+        self.notes, self.blocks, self.pixels, self.flags, self._n, self._unshown = [], [], {}, 0, 0, 0
         self.header = self._s(title, MAX_TITLE, "card title")
         self.id = self._card_id(id)
 
@@ -370,6 +530,16 @@ class Card:
     def _note(self, s):
         if s not in self.notes:
             self.notes.append(s)
+
+    def _replaced(self, n):
+        """n more characters the board cannot show were replaced: one note for the card, its count kept up."""
+        old = _unshown_note(self._unshown) if self._unshown else None
+        self._unshown += n
+        new = _unshown_note(self._unshown)
+        if old in self.notes:
+            self.notes[self.notes.index(old)] = new
+        else:
+            self._note(new)
 
     def _card_id(self, v):
         """1..0x7FFF as given; a word is turned into a number in that range, the same each time; none: an id of
@@ -391,8 +561,13 @@ class Card:
                 self._note(f"{where}: {type(v).__name__} turned into text")
             v = _flat(v)
         v = _clean(v[:limit * 8 + 64], lines)
-        if len(v) > limit:
-            v = v[:limit - 1].rstrip() + "\u2026"
+        shown, n = board_text(v)
+        if n:
+            self._replaced(n)
+        if shown != v:
+            v = _clean(shown, lines)  # an invisible character gone, an odd space a space: the spaces again
+        if len(v) > limit:  # after the characters are replaced: "..." for one is three
+            v = v[:limit - 3].rstrip() + "..."
             self._note(f"{where}: cut to {limit} characters")
         return v
 
@@ -706,7 +881,7 @@ class Card:
         if r.u8() != VERSION:
             raise ValueError("whiteboard card: unknown version")
         card = cls.__new__(cls)
-        card.notes, card.blocks, card.pixels, card._n = [], [], {}, 0
+        card.notes, card.blocks, card.pixels, card._n, card._unshown = [], [], {}, 0, 0
         card.flags, card.id = r.u8(), r.u16()
         n = r.u8()
         card.header = r.s8()
@@ -739,12 +914,12 @@ class Card:
                 pen.text(12, y + 2, ellipsize(b["text"], W - 24, "strong"), "strong", "accent")
                 y += 26
             elif t == "kv":
-                rows = b["rows"]
+                rows, val_w = b["rows"], (W - 40) * 6 // 10
                 pen.rect(10, y, W - 20, len(rows) * 26 + 8, "card", 10)
                 for i, (k, v) in enumerate(rows):
-                    v = ellipsize(v, (W - 40) * 0.6, "strong")
-                    pen.text(20, y + 8 + i * 26, ellipsize(k, W - 52 - text_width(v, "strong")), "body", "dim")
-                    pen.text(W - 20, y + 6 + i * 26, v, "strong", "normal", "r")
+                    vw, v = min(text_width(v, "strong"), val_w), ellipsize(v, val_w, "strong", "r")
+                    pen.text(W - 20 - val_w, y + 6 + i * 26, v, "strong", "normal", "r", val_w)
+                    pen.text(20, y + 8 + i * 26, ellipsize(k, W - 52 - vw), "body", "dim")
                 y += len(rows) * 26 + 16
             elif t == "list":
                 for i, s in enumerate(b["items"]):
@@ -768,12 +943,12 @@ class Card:
             elif t == "table":
                 y = self._paint_table(pen, b, y, W)
             elif t == "image":
-                x = (W - b["w"]) / 2
+                x = (W - b["w"]) // 2
                 if b["slot"] in self.pixels:
                     pen.paste(_from565(self.pixels[b["slot"]], b["w"], b["h"]), x, y)
                 else:
                     pen.rect(x, y, b["w"], b["h"], "card", 10)
-                    pen.text(W / 2, y + b["h"] / 2 - 9, f"image {b['w']}x{b['h']}", "body", "dim", "c")
+                    pen.text(0, y + b["h"] // 2 - 9, f"image {b['w']}x{b['h']}", "body", "dim", "c", W)
                 y += b["h"] + 8
                 if b["caption"]:
                     pen.text(12, y - 4, ellipsize(b["caption"], W - 24), "body", "dim")
@@ -781,12 +956,12 @@ class Card:
             elif t == "chips":
                 x = 12
                 for s in b["labels"]:
-                    s = ellipsize(s, W - 24 - 22)
-                    w = text_width(s) + 22
+                    tw = min(text_width(s), W - 24 - 22)
+                    w = tw + 22
                     if x > 12 and x + w > W - 12:
                         x, y = 12, y + 36
                     pen.rect(x, y, w, 28, "disc", 14)
-                    pen.text(x + w / 2, y + 4, s, "body", "accent", "c")
+                    pen.text(x + 11, y + 4, ellipsize(s, tw, "body", "c"), "body", "accent", "c", tw)
                     x += w + 8
                 y += 38
             elif t == "divider":
@@ -804,7 +979,7 @@ class Card:
         free = [i for i in range(n) if not ws[i]]
         share = (100 - sum(ws)) / len(free) if free else 0
         px = [inner * (ws[i] or share) / 100 for i in range(n)]
-        xs = [16 + sum(px[:i]) for i in range(n)]
+        xs = [int(16 + sum(px[:i])) for i in range(n)]  # the board's labels are at whole pixels
         pen.rect(10, y, W - 20, 24 + len(rows) * 26 + 6, "card", 10)
         for i, h in enumerate(b["head"]):
             pen.text(xs[i], y + 4, ellipsize(h, px[i] - 6), "body", "dim")
@@ -843,8 +1018,8 @@ class Card:
             sub = f"{pages if top >= total - H else min(pages, 1 + round(top / page))} / {pages}"
             bar = max(20, page * page / (total - HDR))
             pen.rect(W - 5, HDR + 4 + (page - 8 - bar) * top / (total - H), 3, bar, "bar", 2)
-        pen.text(W - 12, 5, sub, "body", "dim", "r")
-        pen.text(12, 3, ellipsize(self.header, W - 32 - text_width(sub), "strong"), "strong")
+        pen.text(W - 36 - 80, 5, sub, "body", "dim", "r", 80)  # the board has its close chevron right of it
+        pen.text(12, 3, ellipsize(self.header, W - 56 - text_width(sub), "strong"), "strong")
         pen.rect(W / 2 - 30, H - 5, 60, 3, "bar", 2)  # the grab handle
         if scale != SC:
             view = view.resize((W * scale, H * scale), Image.LANCZOS)

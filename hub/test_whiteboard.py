@@ -54,10 +54,10 @@ def run(check):
     check("whiteboard: lists keep 20 items, steps 12, kv 8 rows, chips 4",
           len(by["list"]["items"]) == 20 and len(by["steps"]["items"]) == 12 and len(by["kv"]["rows"]) == 8
           and len(by["chips"]["labels"]) == 4 and by["kv"]["rows"][3] == ["k3", "3"])
-    check("whiteboard: strings are cut to 40, 60 and 400 characters with an ellipsis",
-          len(big.header) == 40 and big.header.endswith("\u2026") and len(by["title"]["text"]) == 40
+    check("whiteboard: strings are cut to 40, 60 and 400 characters with three dots (the board has no ellipsis character)",
+          len(big.header) == 40 and big.header.endswith("x...") and len(by["title"]["text"]) == 40
           and len(by["heading"]["text"]) == 60
-          and len(big.blocks[1]["text"]) == 400 and big.blocks[1]["text"].endswith("w\u2026"))
+          and len(big.blocks[1]["text"]) == 400 and big.blocks[1]["text"].endswith("w..."))
     check("whiteboard: space stays within 4..48", [b["px"] for b in big.blocks if b["type"] == "space"] == [4, 48])
     check("whiteboard: an unknown tone is normal", big.blocks[-1]["tone"] == "normal")
     notes = " | ".join(big.notes)
@@ -120,9 +120,9 @@ def run(check):
     notes = " | ".join(c.notes)
     check("whiteboard: unknown and image blocks are dropped with a note",
           "unknown type 'weird'" in notes and "images are added by the hub" in notes and "block 9" in notes)
-    check("whiteboard: emoji and accents pass, a lone surrogate and control characters do not",
-          "\U0001F600 emoji, caf\u00e9, na\u00efve, \u65e5\u672c\u8a9e" in texts
-          and "lone ? surrogate, nul and bell" in texts)
+    check("whiteboard: accents pass; emoji, other scripts, a lone surrogate and control characters do not",
+          "? emoji, caf\u00e9, na\u00efve, ???" in texts and "lone ? surrogate, nul and bell" in texts
+          and any(n.startswith("4 characters the screen cannot show were replaced") for n in c.notes))
     check("whiteboard: a huge string is cut, odd values become text",
           any(len(x) == 400 for x in texts) and "1 2" in texts and "upper case type" in texts)
     check("whiteboard: a missing title is noted, a non-list of blocks too",
@@ -180,7 +180,9 @@ def run(check):
     emoji = Card("emoji")
     for i in range(40):
         emoji.list(["\U0001F600" * 400] * 20)
-    check("whiteboard: four-byte characters too", len(emoji.encode()) <= WB.MAX_BYTES and round_trip(emoji))
+    check("whiteboard: emoji become \"?\", and the card still keeps within 16 KB",
+          len(emoji.encode()) <= WB.MAX_BYTES and round_trip(emoji) and emoji.blocks[0]["items"][0] == "?" * 400
+          and emoji.notes[0].startswith(f"{40 * 20 * 400} characters the screen cannot show"))
 
     # image pixels, in chunks
     card = Card("pictures", id=77).text("hi").image(pic, "noise").image(Image.new("RGB", (300, 160), (255, 0, 0)))
@@ -219,6 +221,8 @@ def run(check):
     check("whiteboard: the samples draw, screen by screen, with no notes", ok)
     check("whiteboard: a card with images draws, pixels or placeholder",
           card.preview(scale=2).size == (640, 480) and Card.decode(card.encode()).preview(height=None).height > 240)
+    _fonts(check)
+    _characters(check)
     lines = WB.wrap("The quick brown fox jumps over the lazy dog. " * 6 + "W" * 80, WB.WRAP_TEXT)
     check("whiteboard: wrapped lines fit 296 px, a long word is broken",
           all(WB.text_width(x) <= WB.WRAP_TEXT for x in lines) and len(lines) >= 4
@@ -227,6 +231,114 @@ def run(check):
     check("whiteboard: one colour table, also in RGB565",
           WB.COLOURS_565["normal"] == WB.rgb565((235, 238, 245)) and all(f"session{n}" in WB.COLOURS for n in range(1, 7))
           and all(t in WB.COLOURS for t in WB.TONES))
+
+
+def _fonts(check):
+    """The board's metrics, and its LVGL's own line breaks and dots, recorded from LVGL 8.3.11 run on a PC with the
+    firmware's fonts (font14/16/24 with their accents): _lvgl_cases() went through _lv_txt_get_next_line and
+    lv_txt_get_width (W), and a LV_LABEL_LONG_DOT label one line high (D); LVGL_LINES and LVGL_DOTS are what came out."""
+    f14, f16, f24 = WB.FONTS[14], WB.FONTS[16], WB.FONTS[24]
+    check("whiteboard: the board's font metrics are loaded (14, 16, 24 px; Montserrat, its kerning, the accents)",
+          (f14.line_height, f16.line_height, f24.line_height) == (16, 18, 27) and len(f14.adv) == 95 + 2 + 60
+          and len(f14.fallback) == 97 and len(f14.kern) > 1000 and f14.glyph("T", "o") < f14.glyph("T")
+          and f24.glyph("A", "V") == 17 and WB.text_width("Hello") == 37 and WB.text_width("AV Ax") == 42
+          and WB.text_width("\u00e9t\u00e9", "title") == 40)
+    cases = _lvgl_cases()
+    wraps = [c for c in cases if c[0] == "W"]
+    dots = [c for c in cases if c[0] == "D"]
+    bad = []
+    for (_, w, role, _, s), gold in zip(wraps, LVGL_LINES.split(";")):
+        starts, width = gold.split("/")
+        mine = [a for a, _ in WB.lines_of(s, w, role)][:len(starts.split()) if s.endswith("\n") else None]
+        if " ".join(map(str, mine)) != starts or WB.text_width(s, role) != int(width):
+            bad.append((w, role, s[:40]))
+    check(f"whiteboard: text wraps where the board's LVGL wraps it, the samples and 200 sentences {bad[:2] or ''}",
+          len(wraps) == len(LVGL_LINES.split(";")) > 200 and not bad)
+    samples = [len(WB.wrap(s, w)) for _, w, _, _, s in wraps[:14]]
+    check("whiteboard: the samples' text blocks, items and steps have the board's line counts",
+          samples == [1, 1, 1, 1, 1, 3, 3, 2, 1, 1, 6, 2, 2, 1] and wraps[13][4].startswith("Prices"))
+    gold = LVGL_DOTS.split("\n")
+    bad = [(w, role, align, s, g) for (_, w, role, align, s), g in zip(dots, gold)
+           if WB.ellipsize(s, w, role, align) != g]
+    check(f"whiteboard: one-line fields are cut where the board's LVGL puts its dots {bad[:2] or ''}",
+          len(dots) == len(gold) == 60 and not bad and sum(g.endswith("...") for g in gold) > 20)
+
+
+WORDS = ("the a of potatoes cream milk garlic nutmeg, salt; pepper: bake 160 \u00b0C until knife slides in without "
+         "resistance. Caf\u00e9 cr\u00e8me na\u00efve r\u00e9sum\u00e9s \u0153uvre \u00e0 \u00e7a o\u00f9 \u00eele "
+         "Donaudampfschifffahrtsgesellschaftskapit\u00e4nsm\u00fctze 9:00 13:00 14:32 well-known self_made e.g. "
+         "Harbour Old-Mill WWWWWWWWWWWWWWWWWWWWWWWW iiiiiiiiiiiiiiii AVATAR Tuesday library \u00bfQu\u00e9? \u00abbon\u00bb "
+         "1,5 kg (approx.) x\u00d7y 50% #1 @home 'quoted' \"double\" Ta Te To Yo Wa P. L'\u00e9t\u00e9 j'ai Fa").split()
+
+
+def _lvgl_cases():
+    """(W or D, width, role, align, text): the samples' wrapped texts, 200 random sentences, 60 one-line labels."""
+    out = []
+    for make in WB.SAMPLES.values():
+        for b in make().blocks:
+            if b["type"] == "text":
+                out.append(("W", WB.WRAP_TEXT, "body", "l", b["text"]))
+            elif b["type"] in ("list", "steps"):
+                out += [("W", WB.WRAP_LIST if b["type"] == "list" else WB.WRAP_STEP, "body", "l", s) for s in b["items"]]
+    rng = random.Random(11)
+    for _ in range(200):
+        s = " ".join(rng.choice(WORDS) + ("\n" if rng.random() < 0.05 else "") for _ in range(rng.randrange(1, 40)))
+        out.append(("W", rng.choice((WB.WRAP_TEXT, WB.WRAP_LIST, WB.WRAP_STEP, rng.randrange(20, 300))),
+                    rng.choice(("body", "body", "strong", "title")), "l", s.replace("\n ", "\n")))
+    for _ in range(60):
+        s = " ".join(rng.choice(WORDS) for _ in range(rng.randrange(1, 8)))
+        out.append(("D", rng.randrange(20, 300), rng.choice(("body", "strong", "title")), rng.choice("lcr"), s))
+    return out
+
+
+def _characters(check):
+    show = lambda s: WB.board_text(s)[0]
+    plain = {"\u2018a\u2019": "'a'", "\u201cb\u201d": '"b"', "\u201ec\u201f": '"c"', "1\u20132": "1-2", "a\u2014b": "a-b",
+             "\u2212" + "5": "-5", "wait\u2026": "wait...", "a\u00a0b": "a b", "9\u202f%": "9 %", "x\u2009y": "x y",
+             "a\u2192b": "a->b", "a\u2190b": "a<-b", "a\u21d2b": "a=>b", "\u2264 \u2265 \u2260": "<= >= !=",
+             "5\u20ac": "5EUR", "zero\u200bwidth\u200d\ufeff": "zerowidth", "soft\u00adhyphen": "softhyphen",
+             "\u2715": "x", "\u2023 item": "- item", "\ufb01ne": "fine", "\u0101\u010d\u0151": "aco",
+             "\uff21\uff22": "AB", "\U0001F600!": "?!", "\u2764\ufe0f": "?", "\U0001F44D\U0001F3FD": "?",
+             "\u65e5\u672c": "??", "\uf001\uf8ff": "??", "\u0627": "?", "e\u0301": "\u00e9", "\u2028": ""}
+    bad = [(k, show(k), v) for k, v in plain.items() if show(k) != v]
+    check(f"whiteboard: characters the board lacks become their plain look, emoji and the rest '?' {bad[:3] or ''}",
+          not bad)
+    kept = ("\u00e9\u00e8\u00ea\u00eb\u00e0\u00e2\u00e7\u00f9\u00fb\u00fc\u00f4\u00f6\u00ee\u00ef\u00ff\u0153\u0152"
+            "\u00c9\u00c0\u00c7 \u00b0 \u00ab\u00bb \u00bf\u00a1 \u00d7 \u00f7 \u00b7 \u2022 \u00a3 \u00a7 \u00bd ~`^|{}")
+    check("whiteboard: what the board's font has is kept: French accents, oe, degree, guillemets, times, bullet",
+          WB.board_text(kept) == (kept, 0) and "\u20ac" not in WB.COVERED and "\u2026" not in WB.COVERED
+          and not WB.SYMBOLS & WB.COVERED and all(chr(c) in WB.COVERED for c in range(0x20, 0x7F)))
+    messy = "\u201cOK\u201d \u2014 caf\u00e9\u2026 \U0001F600\u200b \u2192 5\u20ac\u00a0x"
+    once = show(messy)
+    check("whiteboard: replacing is idempotent, and counts what was not shown as it was",
+          once == '"OK" - caf\u00e9... ? -> 5EUR x' and WB.board_text(once) == (once, 0)
+          and WB.board_text(messy)[1] == 7 and all(WB.board_text(show(k)) == (show(k), 0) for k in plain))
+    card = Card.from_json({"title": "Caf\u00e9\u2019s menu", "blocks": [
+        {"type": "text", "text": "Open 9\u201317 \u2014 closed Sunday\u2026"}, {"type": "heading", "text": "Plats"},
+        {"type": "table", "head": ["Plat", "Prix"], "rows": [["Cr\u00eape", "5\u20ac"], ["\U0001F369", "2\u20ac"]]},
+        {"type": "chips", "labels": ["\u2192 Order"]}, {"type": "kv", "rows": [["\u2018a\u2019", "b"]]}]})
+    flat = " ".join([card.header] + [str(b) for b in card.blocks])
+    unshown = [n for n in card.notes if "the screen cannot show" in n]
+    check("whiteboard: every string of a card is replaced, and one note says how many",
+          card.header == "Caf\u00e9's menu" and card.blocks[0]["text"] == "Open 9-17 - closed Sunday..."
+          and card.blocks[2]["rows"] == [["Cr\u00eape", "5EUR"], ["?", "2EUR"]]
+          and card.blocks[3]["labels"] == ["-> Order"]
+          and all(c in WB.COVERED for c in flat) and len(unshown) == 1 and len(card.notes) == 1
+          and unshown[0].startswith("10 characters the screen cannot show were replaced"))
+    built = Card("t", id=1).text("a \u2014 b").list(["\u2026", "x"]).chips(["\U0001F600"])
+    check("whiteboard: the builder's strings too, the note counting them all",
+          built.blocks[0]["text"] == "a - b" and built.blocks[1]["items"] == ["...", "x"]
+          and built.notes == [WB._unshown_note(3)]
+          and WB._unshown_note(1).startswith("1 character the screen cannot show was"))
+    title = Card("\u2026" * 13 + "a").header
+    cut = Card("\u2026" * 14).header
+    long = Card("t").text("\u2019" * 400).blocks[0]["text"]
+    check("whiteboard: limits are applied after the replacing: never longer than the limit, nothing cut that fits",
+          title == "." * 39 + "a" and len(cut) == 40 and cut.endswith("...") and long == "'" * 400
+          and len(Card("t").text("\u2026" * 400).blocks[0]["text"]) == 400 and not Card("\u2019" * 40).notes[1:])
+    clean = Card.from_json({"title": "Next buses",
+                            "blocks": [{"type": "text", "text": "Caf\u00e9 cr\u00e8me \u00e0 9 \u00b0C"}]})
+    check("whiteboard: a card of plain and Latin-1 text has no note", not clean.notes)
 
 
 def _alone_round_trip(b):
@@ -243,6 +355,140 @@ def _raises(data):
         return True
 
 
+# what LVGL 8.3.11 made of _lvgl_cases(): see _fonts()
+LVGL_LINES = (
+    '0/134;0/83;0/69;0/101;0/154;0 32 64/531;0 29 61/609;0 37/442;0/190;0/174;0 39 69 103 142 179/1449;0 37/398;0 3'
+    '6/352;0/231;0 35/540;0 33/369;0 39/487;0 38 74 77 114 151/1202;0 9 16 26 35 45 53 58 62 66 70 74 78 83 92 100 '
+    '111 118 135 142 150 159 164 173 185 190 198 206 212/1739;0 4 8 14 20 23 28 32 37 40 45 48 54 61 65 71 74 80 84'
+    ' 88 94 101 107 113 119 124 129 135/1725;0 4 16 27 32 43 50 62 68 73 78 83 88 93/948;0 32 54 61 98 120/950;0 37'
+    ' 75 101/793;0 19 35 59 65/732;0 9 26 32 51 73 88 102 125 136 150 169 186 199 218/2813;0 3 34 57 93 112 146 177'
+    '/1564;0 26 38 72 103 129/1111;0 3 6 9 14 17 19 22 29 36 41 44 48 49 51 54 59 63 68 71/780;0 37 44 59 95 109 14'
+    '0 149 165/1397;0 49 86 125/846;0 32 58/560;0 11 42 52 62 76 96 123 130 150 169 191 200 223/3046;0 19/307;0 26 '
+    '44 70 102 129 168 202 217/2021;0 27 45 61/812;0 8/89;0 21 42 61 86 107 116 125 140 158 173/1563;0 25 59 83 117'
+    ' 154 187/1466;0 12 30 49 70 92 113 137 157/2105;0 7 15 22 31 37 42 50 58 67 76 92 93 109 110 117 125 134 143 1'
+    '51 159 167 175 186 195/1312;0 31 63 102 135/1179;0 9 18 26 36 44 49 55 66/498;0 3 10 15 22 25 31 36 41 45 51 5'
+    '6 64 70 75 78 84 88 93 98 105 111 118 124 130 135 142 147 149 155 162 167 172/2144;0/131;0 7 13 24 29 40 53 59'
+    ' 71 76 84 91 102 112 123 133 144 150/1173;0 47 87 92/732;0 19 38 56/862;0 34 42 82 98 114 147 182 220/2208;0 1'
+    '6 50 82 98 112 142/1386;0 33 64 91 122 155 158 198 210/1573;0 20 34 53 66 81 95 117 126 144 164 179 196 216 23'
+    '5/3026;0 41/286;0/93;0 3 11 19 29 37 39 48 51 59 68 73 82 86 90 94 98 102 106 107/1718;0 25 57 66/698;0 40 58 '
+    '64 101 141 190 201 238 272/2116;0 21 43 67 89 98 109 120 142 165 189/2891;0 17/242;0 33 38 67 97 130/1040;0 28'
+    '/260;0 38 76 119/896;0 17 38 58 74 94 114/1369;0 33 69 102/915;0 5 9 13 18 23 29 33 35 40 44 45 51 56/712;0 10'
+    ' 19 25 31 39 45 52 62 72 82 91 94 102 110 117 129 141 149 157 165 174 183 189 197 201 205 209 213 217 222/3118'
+    ';0 22 40 61/975;0 36 41 78 119 158 170/1445;0 18 38 55 75 87 101 119 138 156 176 205 214 223 239 257/3518;0 22'
+    ' 44 70 96 107 117 127 141 163/2274;0 27 75/551;0 17 34/570;0/244;0 37 67 101 129/1005;0/262;0 17 31 49 72 86 1'
+    '01 116 133 151 161 171 179 187 196 223 249 268/2253;0 41 56 93 129 166/1355;0 19 42 67 77 94 105 114 123 130 1'
+    '49/2064;0 18 34 52 70 89 111 128 141 155 167 185 199 216 224/2949;0 34/488;0 3 5 8 11 13 16 19 21 22 25 27 30 '
+    '34 36 39 41 42 45 46 49 50 54 58 61 63 65 67 71 73 76 77 79 81 85 88 89 93 94 96 100 103 106 108 109 112 115 1'
+    '19 120 122 125 127 129 132 135 138 142 145 148 152 155 157 160 162 163 167 172 176 178 180 184 189 191 193/160'
+    '4;0 18 24 44 52 60 68/720;0 6 8 14 22 28 34 40 49 52 59 60 65 71 79 86 94 101 107 109 113 119 127 141 149 155 '
+    '160 166 173 183 190 197 206 212/1536;0 21 37 61 92 118 153/1577;0 33 70/843;0 10/302;0 8 26 60 82 100 131 168/'
+    '1672;0 17 51 87 122 158/1274;0 28 59 82 108 134/1164;0 3/154;0 16 44 62 95/932;0 24 40 65 77 93 120 150 181/18'
+    '62;0 18 25 34 43 56 73 90 110 131 149 164 185 202/2982;0 23 37 57 66 80 94 113 127/1860;0 26 55 87 120 131 140'
+    ' 149 165 174/1700;0 29 57 89 117 148 179 195 219/1901;0 11 48 83 109 115/1070;0/291;0 17 49 71 87 96 112 136/1'
+    '446;0/37;0 6 9 16 20 29 35 44 54 60 68 73 81 87 94 102 111/1424;0/150;0 26 46 54 99 129/976;0 23 29 47 66 103/'
+    '1041;0/198;0 13 22 34 49 62 74/639;0 19 35 59 91/951;0 25 35 66 92 118 141 147/1264;0/160;0/116;0 39/311;0 45 '
+    '89 121 129 169/1318;0 9 19 28/257;0 8 28/310;0 26 55 93 126 164/1277;0 20 45 54 80 103 124/1024;0/63;0 29 61 9'
+    '2 127 166 172 204 235/1810;0 20 40 61 83 101 120 142 160/2007;0 6 29 52 78/978;0 20 36 56 62 90/946;0 38 68 10'
+    '0 117 133 156 162 206 245 272 278 294/2510;0 7 23 29/529;0 33 64 99/871;0 16 35 51 65/859;0 42/388;0/214;0 31 '
+    '68 106/788;0 30 46 78 111 144 169 201 243 273/2034;0 18 35 48 63 82 100 116 132 154 175 190 214 231/2717;0 33 '
+    '73 106 143 155 192 227 237 255 285 325/2724;0 10 20 34 56 77 98 113 131 137 151 174 189 208 230 245/3465;0 37/'
+    '394;0 39 45 89 127 161 191/1483;0 28 47 73 102 130/1250;0 15 49 84 119 120 136 165/1478;0 34 70 102 135 168 19'
+    '9 227/1813;0 22 38 60 91 118 153 178 210 238/2110;0 14 21 28 35 39 55 73 88 104 121 137 152 168 181 195 211 22'
+    '7/2159;0 20 35 54 74 88 105 108 113 118 126 134 143/1273;0 15 40 58 76 84 106 123 139/1809;0 3 4 6 8 10 11 13 '
+    '14 16 18 20 22 24 25 27 31 33 37 39 40 42 43 45 47 50 52 53 55 57 60 62 65 67 68 69 70 72 73 75 76 78 80 82 85'
+    ' 87 89 91 93 96 98 100 102 104 106 108 110 111 112 114 116 117 119 120 122 123 125 126 129 130 133 134 135 136'
+    ' 137 138 140 142 144 146 149 151 154 155 157 159 160 162 165 167 168 169 170 171 172 174 176 177 179 181 183 1'
+    '85 187 190 192 195 197 198 200 202 205 207 208 210 211 212 214 217 218 220 221 223 224 225 227 228 229 230 231'
+    ' 232 233 234 235 236 237 238 239 240 241 242 243 244 245 246 247 248 249 250 251 252 253 254 255 256 258 259 2'
+    '61 263 265 267 268 270 271 272 274 275 277 279 280 282 283 286 287 289 290 291 293 295 298 299 301 302 303 305'
+    ' 306 308 309 311 313 315 318 320 322 324 326 329 331 333 335 337 339 341 343 344 345 347/4690;0 32 65 95 123 1'
+    '44 160 184/1803;0 15 28 45 53 61 69 82 94 103 126 144 158 171 181 196/2759;0 15 33 39 64/977;0 36 68 96 133 16'
+    '5 196/1412;0/87;0 17 31 44 60 72 93/1276;0 3 33 52 82 105 137 164/1249;0 34/373;0 35 58 91 121 157 167 200 230'
+    ' 256/2429;0/172;0 2 4 7 9 11 13 15 17 19 21 23 24 25 27 29 32 35 37 39 41 44 47 49 52 54 57 59 60 61 63 66 68 '
+    '72 78 84 89 91 94 96 98 100 102 104 106 107 108 110 112 115 118 120 122 124 127 130 132 135 137 140 142 143 14'
+    '4 146 149 151 154 156 158 160 162 165 167 171 173 174 176 178 180 183 186 188 192 194 197 199 201 203 205 207 '
+    '209 212 214 216 218 219 221 224 226 228 229 232 234 236 237 240 243 246 249 252 255 257 259 261 263 265 267 27'
+    '0 273 276 278 279 280 282 285 287 289/2354;0 8 38 66 78 103 133 159 198/1733;0 14 40 72/784;0 11 27 36 52 73 1'
+    '19 147 179/1988;0 25/388;0 14 47 83 125/1045;0 17/401;0 15 49 83 108 145/1243;0 14 30 47 69 77 106/1414;0/207;'
+    '0 27/304;0 12 46 73 109 139 173 188 222 253 265 300 316/2591;0 39 79 115/888;0/57;0 35 71 90 123/1134;0 4 18 3'
+    '5 49 77 107 138 155 183 210 244 250 264 281 311/3049;0 11 29/253;0 25 61 90 98 134 137 153 172 207 234/2010;0 '
+    '19 25 60 92 104 125/965;0/29;0 42 76 113 146 175/1525;0 28 60 67 104 113/830;0 28 57 66 96 126 159 188 218/200'
+    '9;0 37/318;0/117;0 13 23 33 38 56 79 82 101 123 131 147 165 179 196 213 232 256/2156;0 37 44/323;0 33 61 91 11'
+    '8 148 163 193 224/2104;0 38 75/556;0 33 49 77 100 133 167 205/1897;0 16 30 44 61 93 119 141/1554;0 29/502;0 9/'
+    '135;0 28 67 77 112 152/1144;0 44 82/612;0 41 68 77 111 126 160 186 202 228 264 306 318 352/2915;0 20 41 61 81 '
+    '103 127 143/1201;0 14 20 32/333;0 6 39 68/752;0 20 35 41 62 83 101 121 140 166 185/2536;0 33 66 104 139 175 18'
+    '3 217 241/1929;0/192;0 31 65 95 128/1013;0 23 39 65 105 109 122 138 155 196/1783;0 29 58/529;0 23 43 64/510;0 '
+    '29 62 87/671;0/131;0 10 26 49 69 107 113 147 173 206 245 279/2405;0 24 43/429;0/27;0 37/299;0 8 32 57 74 85 96'
+    ' 107 128 154/1517;0 21 55 90 96/860;0 15 49 73/655;0 17 54 96 134 173/1352;0 38/431;0 7 35 66 101 128 160/1494'
+    ';0 9 34 65 104/846;0 32 48 77 101 131 162 193 201/1597;0 2 11 20 25 30 36 38 41 44 47 50 53 56 59 63 72 78 87 '
+    '93 99 105 111 119 127 133 139/1298;0 27 50 52 65 75 93 114 132 150 170 182 191 200 211 230 245/2199;0/266;0 37'
+    ' 52 86 119 127 151 187 225 242 246 262 282/2423;0 12 16 30 60 79 85 91 111 129 146 162 179 188/2461;0/176;0 19'
+    ' 44 60/419'
+)
+LVGL_DOTS = "\n".join([
+    'p...',
+    '14:32 P....',
+    '\xabbon\xbb',
+    'Tuesday nutmeg,',
+    'Y...',
+    'WWWWWWWWW...',
+    'Tuesda...',
+    '#...',
+    'AVATAR 14:32 P....',
+    'garli...',
+    '#1 @home...',
+    'P.',
+    'iiiiiiiiiiiiii...',
+    'Tuesday 14:32 1,5',
+    '14...',
+    '"double" Tuesda...',
+    'Ta r\xe9sum\xe9s 160 e.g. 9:00 \xe7a',
+    "j'ai L'\xe9t\xe9 Tuesday 13:00 e.g.",
+    'Te...',
+    'T...',
+    'potatoes Tuesday 9...',
+    'Old-Mill of \xb0C 9...',
+    'until',
+    'of \xe0...',
+    'slides r\xe9sum\xe9s',
+    'Caf\xe9 9:00 nutmeg,...',
+    '\xb0C...',
+    'cream',
+    '#1...',
+    'Ta cream...',
+    'e.g. Tuesday',
+    'nutmeg, cream',
+    'knife \xbfQu\xe9? #...',
+    '50% AVATAR...',
+    "in L'\xe9t\xe9 j'ai...",
+    'WWWWWWWW...',
+    'Old-Mill cr\xe8me 50% well...',
+    '\xb0C',
+    '\xabbon\xbb Yo \xabbon\xbb',
+    'potatoes without Wa the kg',
+    '50...',
+    'library librar...',
+    'Te To...',
+    'Te slides salt; To k...',
+    'Caf\xe9 iiiiiiiiiiiiiiii...',
+    'resistanc...',
+    'potatoe...',
+    'mi...',
+    'P. Wa without Y...',
+    'a \xb0...',
+    '\xab...',
+    '9...',
+    '9:00 (approx.) \xbfQu\xe9? Wa',
+    'Old...',
+    '9:00 knife self...',
+    '\xe0...',
+    'of',
+    '"double" of',
+    'Te na\xefve x\xd7y',
+    'Te cr\xe8me of 9:0...',
+])
+
+
 if __name__ == "__main__":
     failures = []
 
@@ -254,3 +500,4 @@ if __name__ == "__main__":
     run(check)
     print("FAILED:" if failures else "all passed", failures or "")
     sys.exit(1 if failures else 0)
+
