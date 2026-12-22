@@ -195,9 +195,9 @@ def run(check):
         buf[off:off + len(c) - 11] = c[11:]
     expect = bytearray()
     for r, g, b3 in pic.getdata():
-        expect += struct.pack("<H", (r >> 3) << 11 | (g >> 2) << 5 | b3 >> 3)
-    check("whiteboard: image chunks put back together are the pixels, RGB565 little endian",
-          ok and whole[0] == expect and whole[1] == b"\x00\xf8" * 300 * 160 and len(chunks) == 4 + 24)
+        expect += struct.pack(">H", (r >> 3) << 11 | (g >> 2) << 5 | b3 >> 3)
+    check("whiteboard: image chunks put back together are the pixels, RGB565 big endian",
+          ok and whole[0] == expect and whole[1] == b"\xf8\x00" * 300 * 160 and len(chunks) == 4 + 24)
     small = list(card.image_chunks(max=1000))
     check("whiteboard: smaller chunks when asked", all(len(c) <= 1000 for c in small)
           and b"".join(c[11:] for c in small if c[2] == 0) == bytes(expect))

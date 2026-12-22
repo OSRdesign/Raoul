@@ -128,17 +128,17 @@ def _show(v):  # a short picture of a bad value, for a note
     return s if len(s) <= 24 else s[:21] + "..."
 
 
-# ---- pixels: RGB565, little endian
+# ---- pixels: RGB565, big endian (the board draws with LV_COLOR_16_SWAP)
 def _to565(im):
     import numpy as np
     a = np.asarray(im.convert("RGB"), dtype=np.uint16)
-    return ((a[..., 0] >> 3) << 11 | (a[..., 1] >> 2) << 5 | a[..., 2] >> 3).astype("<u2").tobytes()
+    return ((a[..., 0] >> 3) << 11 | (a[..., 1] >> 2) << 5 | a[..., 2] >> 3).astype(">u2").tobytes()
 
 
 def _from565(data, w, h):
     import numpy as np
     from PIL import Image
-    v = np.frombuffer(data, dtype="<u2").reshape(h, w).astype(np.uint32)
+    v = np.frombuffer(data, dtype=">u2").reshape(h, w).astype(np.uint32)
     r, g, b = (v >> 11) & 31, (v >> 5) & 63, v & 31
     rgb = np.stack([(r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2)], -1).astype(np.uint8)
     return Image.fromarray(rgb, "RGB")
@@ -551,7 +551,7 @@ class Card:
         return self._add(w, {"type": "table", "head": head, "rows": cells, "hi": h, "widths": ws})
 
     def image(self, pixels, caption="", w=None, h=None):
-        """A picture of the hub's own (a file, a chart): a PIL image, or RGB565 little-endian bytes with w and h.
+        """A picture of the hub's own (a file, a chart): a PIL image, or RGB565 big-endian bytes with w and h.
         Larger than IMAGE_W x IMAGE_H, it is scaled down. Its pixels travel apart, see image_chunks()."""
         where = self._at("image")
         if not where:
@@ -685,7 +685,7 @@ class Card:
 
     def image_chunks(self, max=CHUNK):
         """The payloads of the 'w' frames: id:u16 slot:u8 total:u32 offset:u32 then pixels, each at most `max` bytes
-        with its header. Raw RGB565, little endian (TODO: deflate, FLAG_DEFLATE)."""
+        with its header. Raw RGB565, big endian (the board draws with LV_COLOR_16_SWAP) (TODO: deflate, FLAG_DEFLATE)."""
         room = max - CHUNK_HEAD
         if room < 1:
             raise ValueError(f"chunks need more than {CHUNK_HEAD} bytes")
