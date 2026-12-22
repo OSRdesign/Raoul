@@ -145,6 +145,7 @@ static void uiCatalog(char *msg) {
 static Preferences uiStore;
 static bool uiFlip = false;
 static int clockMin = 1;  // minutes of quiet before the clock; 0: never
+static bool uiNightMode = true;  // off: no dim, red home at night (the Freenove Settings has the switch)
 
 // ---- widgets
 static lv_obj_t *pageBox[PAGES], *clockText, *dateText, *miniMascot, *cardRow, *workDot, *workText, *timerText;
@@ -196,7 +197,7 @@ static void show(lv_obj_t *o, bool yes) { yes ? lv_obj_clear_flag(o, LV_OBJ_FLAG
 #include "scene.h"
 
 // the words of the settings screen, set again when the language changes
-static struct { lv_obj_t *label; const char *en, *fr; } said[12];
+static struct { lv_obj_t *label; const char *en, *fr; } said[14];
 static int saidCount = 0;
 
 static void both(lv_obj_t *label, const char *en, const char *fr) { said[saidCount++] = {label, en, fr}; }
@@ -224,7 +225,9 @@ static void levels(lv_obj_t *fill, lv_obj_t *knob, int percent) {
 
 // the three tiles of the settings: flip, screen off, power off
 #ifdef RAOUL_FNK
-static const int SET_TILE_Y = 32, SET_TILE_H = 104, SET_IDLE_Y = 146, SET_IDLE_H = 56;  // the idle minutes: a card
+// clear of the edge gestures (top and bottom 16 px): tiles 28-116, the idle minutes 124-168, night mode 176-220
+static const int SET_TILE_Y = 28, SET_TILE_H = 88, SET_IDLE_Y = 124, SET_IDLE_H = 44, SET_NIGHT_Y = 176, SET_NIGHT_H = 44;
+static lv_obj_t *nightSwitch, *nightKnob;
 #else
 static const int SET_TILE_Y = 132, SET_TILE_H = 62;
 #endif
@@ -246,6 +249,19 @@ static void clockEvery() {
   lv_label_set_text_fmt(idleText, uiFrench ? "horloge après %d min  ·  toucher" : "clock after %d min  ·  tap to change", clockMin);
 #endif
 }
+
+#ifdef RAOUL_FNK
+// the night mode switch, 56x34: lavender with a dark knob on the right when on, grey with its knob on the left when off
+static void nightDraw() {
+  lv_obj_set_style_bg_color(nightSwitch, lv_color_hex(uiNightMode ? 0xB0C4FF : 0x2D3442), 0);
+  lv_obj_set_style_border_width(nightSwitch, uiNightMode ? 0 : 1, 0);
+  lv_obj_set_style_border_color(nightSwitch, lv_color_hex(0x6E7284), 0);
+  lv_obj_set_pos(nightKnob, uiNightMode ? 29 : 6, uiNightMode ? 6 : 8);
+  lv_obj_set_size(nightKnob, uiNightMode ? 22 : 16, uiNightMode ? 22 : 16);
+  lv_obj_set_style_radius(nightKnob, uiNightMode ? 11 : 8, 0);
+  lv_obj_set_style_bg_color(nightKnob, lv_color_hex(uiNightMode ? 0x14245A : 0x969AB0), 0);
+}
+#endif
 
 // the volume or the brightness, in percent, 10 to 100: kept here and told to the hub
 static void setLevel(bool volume, int to) {
@@ -291,6 +307,9 @@ static void pagesBegin() {
   uiStore.begin("raoul-ui");
   uiFlip = uiStore.getBool("flip", false);
   clockMin = uiStore.getInt("clock", 1);
+#ifdef RAOUL_FNK
+  uiNightMode = uiStore.getBool("night", true);
+#endif
   if (uiFlip) M5.Display.setRotation(3);
 
   for (int i = 1; i < PAGES; i++) {
@@ -412,6 +431,14 @@ static void pagesBegin() {
 #ifdef RAOUL_FNK
   lv_obj_t *idleCard = panel(p, 8, SET_IDLE_Y, 304, SET_IDLE_H, 0x181C24);
   idleText = words(idleCard, &font16, 0xEBEEF5, 0, (SET_IDLE_H - lv_font_get_line_height(&font16)) / 2, 304, "", LV_TEXT_ALIGN_CENTER);
+  lv_obj_t *nightCard = panel(p, 8, SET_NIGHT_Y, 304, SET_NIGHT_H, 0x181C24);
+  int nightLine = lv_font_get_line_height(&font16), hintLine = lv_font_get_line_height(&font14);
+  int nightTop = (SET_NIGHT_H - nightLine - hintLine) / 2;
+  both(words(nightCard, &font16, 0xEBEEF5, 12, nightTop, 210, ""), "Night mode", "Mode nuit");
+  both(words(nightCard, &font14, 0x8C94A5, 12, nightTop + nightLine, 210, ""), "dim home 22:00-07:00", "accueil sombre 22h-7h");
+  nightSwitch = panel(nightCard, 304 - 12 - 56, (SET_NIGHT_H - 34) / 2, 56, 34, 0xB0C4FF, 17);
+  nightKnob = panel(nightSwitch, 29, 6, 22, 22, 0x14245A, 11);
+  nightDraw();
 #else
   idleText = words(p, &font14, 0x8C94A5, 0, 204, SCREEN_W, "", LV_TEXT_ALIGN_CENTER);
 #endif
@@ -480,7 +507,7 @@ static void uiAttention() {
 static bool uiNight() {
   uint32_t now = uiNow();
   int hour = now / 3600 % 24;
-  return now && (hour >= 22 || hour < 7);
+  return uiNightMode && now && (hour >= 22 || hour < 7);
 }
 
 // the page shown when nothing happens, at night: dim, red, without the signal and the battery
@@ -578,7 +605,12 @@ static void tapped(const Touched &t) {
       uiLight();
     }
 #ifdef RAOUL_FNK
-  } else if (t.y >= SET_IDLE_Y - 6 && t.y < SET_IDLE_Y + SET_IDLE_H + 6) {
+  } else if (t.y >= SET_NIGHT_Y - 4 && t.y < SET_NIGHT_Y + SET_NIGHT_H + 4) {  // the night mode card, anywhere on it
+    uiNightMode = !uiNightMode;
+    uiStore.putBool("night", uiNightMode);
+    nightDraw();
+    uiLight();
+  } else if (t.y >= SET_IDLE_Y - 4 && t.y < SET_IDLE_Y + SET_IDLE_H + 4) {
 #else
   } else if (t.y >= 198) {
 #endif
