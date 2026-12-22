@@ -338,7 +338,7 @@ def screen_text(s):
 SCREEN_FR = {
     "Thinking": "Je r\u00e9fl\u00e9chis", "Coding": "Je code", "Reading": "Lecture", "Searching": "Recherche",
     "Running": "En cours", "Browsing": "Sur le web", "Teamwork": "En \u00e9quipe", "Done!": "Termin\u00e9 !", "Oops": "Oups",
-    "Needs you": "\u00c0 toi", "Your turn": "\u00c0 toi", "just talk": "parle", "Mic off": "Micro coup\u00e9",
+    "Needs you": "\u00c0 toi", "Your turn": "\u00c0 toi", "just talk": "parle", "Mic off": "Micro coup\u00e9", "mic off": "micro coup\u00e9",
     "double-press to wake": "2 appuis pour r\u00e9veiller", "Zzz": "Zzz", "say Raoul to wake me": "dis Raoul pour me r\u00e9veiller",
     "Ready": "Pr\u00eat", "no session is listening": "aucune session n'\u00e9coute", "say Raoul, or hold BOOT": "dis Raoul, ou tiens BOOT",
     "say Raoul, or touch me": "dis Raoul, ou touche-moi", "waiting at the keyboard": "au clavier", "Listening": "J'\u00e9coute", "release to send": "rel\u00e2che pour envoyer",
@@ -667,12 +667,13 @@ class Hub:
         self.render()
 
     def render(self):
-        """The resting face: overrides first, then what the busiest Claude session is doing."""
+        """The resting face: overrides first, then what the busiest Claude session is doing.
+        Muted, a touch board shows the mic off itself (frame "m"): he still shows his work, only never listens."""
         with self.state_lock:
             now = time.time()
             if self.holding or self.ask or self.choice or self.talking.is_set():
                 return
-            if now < self.follow_until:
+            if now < self.follow_until and not self.muted:
                 return self.face("turn", "Raoul", "just talk")
             if self.override and now < self.override[3]:
                 state, title, body = self.override[:3]
@@ -681,7 +682,7 @@ class Hub:
                 if w["state"] in ("done", "oops") and now - w["at"] > 12:
                     w["state"] = "idle"
             busy = [w for w in self.work.values() if w["state"] != "idle" and now - w["at"] < 600]
-            if self.muted:
+            if self.muted and not CORE2:
                 return self.face("muted", "Mic off", "double-press to wake")
             if busy:
                 w = max(busy, key=lambda w: (w["state"] == "ask", w["at"]))
@@ -690,6 +691,8 @@ class Hub:
             upcoming = self.timers and self.timers.next()
             if upcoming:  # the countdown
                 return self.face("card_info", extras.clock(upcoming[0] - now), upcoming[1], time.strftime("%H:%M"))
+            if self.muted:  # awake, but deaf: no wake word to offer
+                return self.face("idle", "Ready", "mic off")
             if now - self.last_busy > 600:
                 return self.face("sleep", "Zzz", "say Raoul to wake me", time.strftime("%H:%M"))
             if not self.sessions:
@@ -1731,6 +1734,8 @@ class Hub:
         self.muted, self.follow_until, self.override = muted, 0, None
         self.save_settings()  # a restart must not open a microphone that was off
         self.chime("mute" if muted else "wake")
+        if CORE2:  # the screen marks the mic off itself: at once, with the face
+            self.show_mic()
         self.render()
 
     # ---- listening

@@ -47,7 +47,6 @@ static void uiGesture(uint8_t kind, int x, int y, int x0 = -1, int y0 = -1, int 
 
 #ifdef RAOUL_FNK
 static volatile bool shadeOpen = false;  // the quick settings are down (shade.h): every touch is theirs
-static bool uiMuted = false;             // the hub's mic is off, as it last said (frame 'm')
 static bool uiShadeUp() { return shadeOpen; }
 static volatile bool clockRinging = false;  // an alarm or a timer rings (clock.h): over everything, every touch is its own
 static bool uiRingUp() { return clockRinging; }
@@ -55,6 +54,8 @@ static bool uiRingUp() { return clockRinging; }
 static bool uiShadeUp() { return false; }
 static bool uiRingUp() { return false; }
 #endif
+
+static bool uiMuted = false;  // the hub's mic is off, as it last said (frame 'm'): marked on the face (and the home)
 
 static bool sceneUp();
 static bool uiTalkPage() { return !sceneUp() && !uiShadeUp() && !uiRingUp() && (uiPage == PAGE_FACE || uiPage == PAGE_CLOCK); }
@@ -193,6 +194,52 @@ static void say(lv_obj_t *l, const char *text) {
 }
 
 static void show(lv_obj_t *o, bool yes) { yes ? lv_obj_clear_flag(o, LV_OBJ_FLAG_HIDDEN) : lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN); }
+
+static void reveal(lv_obj_t *o, bool yes) {  // show(), only when it changes: showing again redraws
+  if (lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN) == yes) show(o, yes);
+}
+
+// a microphone: its head, the half ring that holds it, the stand; (cx, cy) a little above its middle
+static void micGlyph(lv_obj_t *parent, int cx, int cy, bool big, uint32_t color) {
+  int w = big ? 10 : 6, h = big ? 16 : 10, d = big ? 20 : 12;
+  panel(parent, cx - w / 2, cy + 3 - h, w, h, color, w / 2);
+  lv_obj_t *a = lv_arc_create(parent);
+  lv_obj_remove_style_all(a);
+  lv_obj_set_pos(a, cx - d / 2, cy + 1 - d / 2);
+  lv_obj_set_size(a, d, d);
+  lv_arc_set_bg_angles(a, 0, 180);  // the lower half
+  lv_obj_set_style_arc_width(a, 2, LV_PART_MAIN);
+  lv_obj_set_style_arc_color(a, lv_color_hex(color), LV_PART_MAIN);
+  lv_obj_set_style_arc_rounded(a, true, LV_PART_MAIN);
+  panel(parent, cx - 1, cy + 1 + d / 2, 2, big ? 4 : 3, color, 1);
+}
+
+// the small mic in a clear 24 px box at (x, y), to show and hide as one
+static const int MIC_BOX = 24;
+static lv_obj_t *micBox(lv_obj_t *parent, int x, int y, uint32_t color) {
+  lv_obj_t *box = panel(parent, x, y, MIC_BOX, MIC_BOX, 0, 0);
+  lv_obj_set_style_bg_opa(box, LV_OPA_TRANSP, 0);
+  micGlyph(box, MIC_BOX / 2, MIC_BOX / 2 - 1, false, color);
+  return box;
+}
+
+// the hub's mic is off: the mic in light red, struck through by a bar edged in the colour under it (bg)
+static const uint32_t MUTE_RED = 0xFF8A8A;
+static const lv_point_t MUTE_BAR[2] = {{4, 4}, {MIC_BOX - 4, MIC_BOX - 4}};  // LVGL keeps the pointer
+static lv_obj_t *muteMark(lv_obj_t *parent, int x, int y, uint32_t bg) {
+  lv_obj_t *box = micBox(parent, x, y, MUTE_RED);
+  const int widths[2] = {4, 2};  // a 1 px gap each side of a 2 px bar
+  const uint32_t colors[2] = {bg, MUTE_RED};
+  for (int i = 0; i < 2; i++) {
+    lv_obj_t *l = lv_line_create(box);
+    lv_line_set_points(l, MUTE_BAR, 2);
+    lv_obj_set_style_line_width(l, widths[i], 0);
+    lv_obj_set_style_line_color(l, lv_color_hex(colors[i]), 0);
+    lv_obj_set_style_line_rounded(l, true, 0);
+  }
+  show(box, false);
+  return box;
+}
 
 #include "scene.h"
 

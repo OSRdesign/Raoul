@@ -30,15 +30,12 @@ static const LaunchApp LAUNCH_APPS[APP_COUNT] = {
 static int launchAt = 0;  // the page of the home on screen
 static lv_obj_t *launchGroup[LAUNCH_PAGES], *launchDot[LAUNCH_PAGES], *faceDot, *appName[APP_COUNT];
 static uint32_t cardLitUntil = 0;  // a tap on the card lights it a moment (launchMascot puts it back)
+static lv_obj_t *homeMicOn, *homeMicOff;  // the card's mic: dim, or crossed out in light red when the hub's is off
 static lv_obj_t *homeCard, *homeMascot, *homeMood, *homeClock, *homeDate, *chipText, *chipBell, *chipDot, *notesBadge, *notesBadgeText, *gestureBar;
 
 // LVGL keeps the pointers: the points are static. The icons are 44 px, their middle at 22.
 static const lv_point_t SUN_RAYS[4][2] = {{{22, 9}, {22, 35}}, {{9, 22}, {35, 22}}, {{13, 13}, {31, 31}}, {{31, 13}, {13, 31}}};
 static const lv_point_t CLAUDE_RAYS[3][2] = {{{22, 10}, {22, 34}}, {{12, 16}, {32, 28}}, {{12, 28}, {32, 16}}};
-
-static void reveal(lv_obj_t *o, bool yes) {  // show(), only when it changes: showing again redraws
-  if (lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN) == yes) show(o, yes);
-}
 
 static void glyphLine(lv_obj_t *parent, const lv_point_t *points, uint32_t color) {
   lv_obj_t *l = lv_line_create(parent);
@@ -46,21 +43,6 @@ static void glyphLine(lv_obj_t *parent, const lv_point_t *points, uint32_t color
   lv_obj_set_style_line_width(l, 3, 0);
   lv_obj_set_style_line_color(l, lv_color_hex(color), 0);
   lv_obj_set_style_line_rounded(l, true, 0);
-}
-
-// a microphone: its head, the half ring that holds it, the stand; (cx, cy) a little above its middle
-static void micGlyph(lv_obj_t *parent, int cx, int cy, bool big, uint32_t color) {
-  int w = big ? 10 : 6, h = big ? 16 : 10, d = big ? 20 : 12;
-  panel(parent, cx - w / 2, cy + 3 - h, w, h, color, w / 2);
-  lv_obj_t *a = lv_arc_create(parent);
-  lv_obj_remove_style_all(a);
-  lv_obj_set_pos(a, cx - d / 2, cy + 1 - d / 2);
-  lv_obj_set_size(a, d, d);
-  lv_arc_set_bg_angles(a, 0, 180);  // the lower half
-  lv_obj_set_style_arc_width(a, 2, LV_PART_MAIN);
-  lv_obj_set_style_arc_color(a, lv_color_hex(color), LV_PART_MAIN);
-  lv_obj_set_style_arc_rounded(a, true, LV_PART_MAIN);
-  panel(parent, cx - 1, cy + 1 + d / 2, 2, big ? 4 : 3, color, 1);
 }
 
 // an app: a rounded square in its colours, a glyph of shapes or of the font's symbols, its name under it
@@ -100,7 +82,8 @@ static void launchBegin() {
   }
   lv_obj_t *g = launchGroup[0];
   lv_obj_t *card = homeCard = panel(g, CARD_X, CARD_Y, CARD_W, CARD_H, CARD_BG, 16);  // Raoul: how he is; tap: talk
-  micGlyph(card, CARD_W - 14, 16, false, 0x5A6272);  // small and dim, in the corner: the card listens
+  homeMicOn = micBox(card, CARD_W - 26, 5, 0x5A6272);  // small and dim, in the corner: the card listens
+  homeMicOff = muteMark(card, CARD_W - 26, 5, CARD_BG);  // in its place while the hub's mic is off
   words(card, &font16, 0xEBEEF5, 0, 70, CARD_W, "Raoul", LV_TEXT_ALIGN_CENTER);
   homeMood = words(card, &font14, 0x8C94A5, 2, 90, CARD_W - 4, "", LV_TEXT_ALIGN_CENTER);
   homeMascot = lv_img_create(card);  // the face's own frames, small (launchMascot); the card bounds what a frame redraws
@@ -129,7 +112,7 @@ static void launchBegin() {
 
 static const char *moodWords() {
   static const struct { const char *state, *en, *fr; } MOODS[] = {
-      {"sleep", "asleep", "endormi"},    {"muted", "muted", "muet"},         {"idle", "ready", "prêt"},
+      {"sleep", "asleep", "endormi"},    {"idle", "ready", "prêt"},
       {"listen", "listening", "écoute"}, {"turn", "listening", "écoute"},    {"speak", "speaking", "parle"},
       {"ask", "needs you", "t'attend"},  {"approve", "needs you", "t'attend"}, {"done", "done", "fini"},
       {"party", "happy", "content"},     {"oops", "oops", "oups"},           {"look", "looking", "regarde"},
@@ -169,6 +152,8 @@ static void drawLaunch() {
   }
   reveal(homeMascot, !night);
   say(homeMood, moodWords());
+  reveal(homeMicOn, !uiMuted);
+  reveal(homeMicOff, uiMuted);
 
   char b[64];
   static uint32_t chipColor = 0, dotColor = 0;

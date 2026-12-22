@@ -416,8 +416,8 @@ static void handle(char type, uint8_t *buf, uint32_t len, int from) {
     case 'J': sdPlay((char *)buf, uiVolume, queueAudio); break;
 #ifdef RAOUL_FNK
     case 'n': notesCommand((char *)buf); break;  // "play last", "delete all": the voice notes on the card
-    case 'm': if (len) uiMuted = buf[0]; break;    // the hub's mic, for the quick settings
 #endif
+    case 'm': if (len) uiMuted = buf[0]; break;  // the hub's mic: marked on the face (and the quick settings)
     case 'L': break;  // the hub's LED colour: no LED on this board
     case 'S': sendFrame('I', nullptr, 0); break;  // no camera
     case 'X': sendFrame('X', (const uint8_t *)uiShadow(), SCREEN_W * SCREEN_H * 2); break;

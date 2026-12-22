@@ -817,6 +817,31 @@ tk.screen_command("unmute")
 tk.show_mic()
 tk.show_mic()
 check("the mic toggle unmutes, and the screen is told once", not tk.muted and told() == [b"\x00", b"\x01", b"\x00"])
+# a touch board marks the mic off itself: muted, he still shows what he is doing, and never looks like listening
+H.CORE2 = True
+tm = FakeBoard()
+th = Hub(tm, voice)
+th.save_settings = lambda: None
+th.ask, th.choice, th.muted, th.override = None, None, False, None
+th.screen_command("mute")
+check("touch board: muting tells the screen at once", th.muted and [d for k, d in tm.sent if k == "m"] == [b"\x01"])
+check("touch board, muted and idle: awake, not the muted face", tm.faces()[-1] == "idle:Ready")
+th.event({"session_id": "m1", "cwd": "/x/radar", "hook_event_name": "UserPromptSubmit"})
+th.render()
+check("touch board, muted: what the session does is shown", tm.faces()[-1] == "think:Thinking")
+th.work.clear()
+th.follow_until, th.last_busy = time.time() + 8, time.time() - 700
+th.render()
+check("touch board, muted: no follow-up listening, and no sleep", tm.faces()[-1] == "idle:Ready")
+th.follow_until = 0
+heard_before = len(voice.said)
+th.screen_command("talk")
+time.sleep(0.5)
+check("touch board, muted: the mic button still opens nothing", len(voice.said) == heard_before
+      and not any(f.split(":")[0] in ("listen", "turn", "muted", "sleep") for f in tm.faces()))
+th.screen_command("unmute")
+check("touch board: unmuting tells the screen at once", [d for k, d in tm.sent if k == "m"] == [b"\x01", b"\x00"])
+H.CORE2 = False
 # the house on a touch board: tiles from Home Assistant, a tap that presses one, the weather in words
 import house
 calls = []

@@ -48,7 +48,7 @@ static lv_obj_t *ringObj, *mascot, *topText, *titleText, *bodyText, *dotRow, *fr
 static lv_obj_t *spark[18];
 static lv_img_dsc_t frames[8], photoDsc;
 static lv_obj_t *cardBox, *cardIcon, *cardValue, *cardLabel;
-static lv_obj_t *batteryText;
+static lv_obj_t *batteryText, *faceMute;
 static uint8_t *frameMem, *photoMem;
 static uint16_t *shadow;
 static const Look *look = &LOOKS[1];
@@ -214,7 +214,7 @@ static void uiLight();  // below the pages: it depends on which one is up
 
 static void uiLight() {
   int level = 40 + uiBright * 215 / 100;
-  bool rest = !strcmp(look->state, "sleep") || !strcmp(look->state, "muted");
+  bool rest = !strcmp(look->state, "sleep");  // muted he stays awake: the mic is marked off, his work still shows
   if (rest && !uiShadeUp()) level = max(40, level / 4);  // the quick settings stay readable
   if (uiNightClock()) level = 20;
   if (uiDark) level = 0;
@@ -367,6 +367,7 @@ static void uiBegin() {
   lv_obj_set_flex_flow(dotRow, LV_FLEX_FLOW_ROW);
   lv_obj_set_flex_align(dotRow, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
   lv_obj_set_style_pad_column(dotRow, 5, 0);
+  faceMute = muteMark(scr, 6, 20, 0x07090D);  // under the session dots, clear of the ring: only while the mic is off
 
   frameBox = lv_obj_create(scr);  // the polaroid
   lv_obj_set_size(frameBox, 216, 200);
@@ -553,6 +554,7 @@ static void uiTick() {
   uiBattery();
   bool photo = !strcmp(look->state, "photo");
   show(batteryText, !uiAsking && !photo && !uiNightClock());
+  reveal(faceMute, uiMuted);
   pagesTick(uiAsking || photo);
   if (uiPage == PAGE_CLOCK) {  // the mascot keeps him company, small
     static int small = -1;
