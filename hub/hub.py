@@ -51,6 +51,12 @@ TOOL_FACE = {"Bash": "run", "PowerShell": "run", "Read": "read", "Edit": "type",
              "Agent": "agents", "Task": "agents", "Workflow": "agents"}
 TITLES = {"think": "Thinking", "type": "Coding", "read": "Reading", "search": "Searching", "run": "Running",
           "web": "Browsing", "agents": "Teamwork", "done": "Done!", "oops": "Oops", "ask": "Needs you"}
+# the demo (POST /demo): made-up sessions on a touch board. Each: id, state while working, agents, seconds from the
+# start when it appears and when it is done; a done row stays DEMO_DONE_FOR seconds, then goes.
+DEMO_SWARM = [(1, "think", 2, 0, 10), (2, "run", 0, 0, 20), (3, "type", 3, 0, 20),  # one done, then two at once
+              (4, "think", 2, 35, 55), (5, "type", 1, 37, 55), (6, "run", 1, 39, 55),  # three at once
+              (7, "read", 2, 41, 62), (8, "search", 1, 43, 64), (9, "web", 1, 45, 66), (10, "type", 1, 47, 68)]
+DEMO_DONE_FOR, DEMO_SECONDS = 4, 75
 
 
 def ascii_text(s):
@@ -618,6 +624,8 @@ class Hub:
         self.refused = False
         self.last_said = None
         self.owed = {}  # session name -> when it was spoken to and has not answered aloud yet
+        self.demo = None  # while made-up rows replace the sessions on a touch board: when they began
+        self.demo_hues, self.demo_runs, self.demo_wake = {}, 0, threading.Event()
 
     # ---- what the screen shows
     def dots(self):
@@ -1514,6 +1522,11 @@ class Hub:
                  f"{fit(upcoming[1], 24) if upcoming else ''}"]
         listed = []
         with self.state_lock:
+            if self.demo is not None and time.time() - self.demo >= DEMO_SECONDS:
+                self.end_demo()
+            if self.demo is not None:  # made-up rows for a while; the hub's own sessions stay as they are
+                self.listed = []
+                return "\n".join((lines + self.demo_rows(time.time() - self.demo, local))[:17])
             self.colour_sessions()
             busy = lambda w: w["state"] not in ("idle", "done")
             for sid, w in sorted(self.work.items(), key=lambda kv: (kv[1]["state"] != "ask", not busy(kv[1]), -kv[1]["at"])):
@@ -1540,6 +1553,53 @@ class Hub:
             if "hue" not in w:
                 w["hue"] = next(n for n in range(len(self.work) + 1) if n not in taken)
                 taken.add(w["hue"])
+
+    # ---- the demo: made-up sessions on a touch board's rows, to try its swarm without real work
+    def start_demo(self, scenario="swarm", at=None):
+        """Starts (again, if one runs) the scripted rows, or ends them at once with "stop". at: its start time."""
+        if scenario == "stop":
+            return self.end_demo()
+        if scenario != "swarm":
+            raise ValueError("scenario: swarm or stop")
+        with self.state_lock:
+            self.demo_wake.set()  # a demo already running: its timer goes, this one replaces it
+            self.demo, self.demo_hues, self.demo_wake = time.time() if at is None else at, {}, threading.Event()
+            self.demo_runs += 1
+            run, wake, left = self.demo_runs, self.demo_wake, self.demo + DEMO_SECONDS - time.time()
+        print("demo started", flush=True)
+        threading.Thread(target=lambda: wake.wait(max(left, 0)) or self.end_demo(run), daemon=True).start()
+
+    def end_demo(self, run=None):
+        """The real rows again. run: only that demo (a timer must not end a newer one)."""
+        with self.state_lock:
+            if self.demo is None or run not in (None, self.demo_runs):
+                return
+            self.demo = None
+            self.demo_wake.set()
+        print("demo ended", flush=True)
+
+    def demo_rows(self, t, local):
+        """The demo's rows t seconds after its start, in the overview's format. Called with state_lock held."""
+        rows = []
+        for sid, state, agents, born, ends in DEMO_SWARM:
+            if born <= t < ends + DEMO_DONE_FOR:
+                rows.append((sid, "done" if t >= ends else state, 0 if t >= ends else agents, born))
+        present = {r[0] for r in rows}
+        for sid in [s for s in self.demo_hues if s not in present]:
+            del self.demo_hues[sid]
+        for sid, *_ in rows:  # as colour_sessions: the lowest number no other session holds
+            if sid not in self.demo_hues:
+                held = set(self.demo_hues.values())
+                self.demo_hues[sid] = next(n for n in range(len(self.demo_hues) + 1) if n not in held)
+        out = []
+        for sid, state, agents, born in sorted(rows, key=lambda r: (r[1] == "done", -r[3])):
+            hue, since = self.demo_hues[sid], local(self.demo + born)
+            what = on_screen(TITLES.get(state, "Ready"), getattr(self.voice, "lang", "en"))
+            if agents:
+                what = f"{agents} agent{'s' if agents > 1 else ''} - {what}"
+            out.append(f"0\t{state}\tdemo-{sid}\t{what}\t{since}\t{hue}")
+            out += [f"1\tagents\thelper-{k + 1}\tdemo work\t{since}\t{hue}" for k in range(agents)]
+        return out
 
     def send_overview(self):
         """The sessions and agents to a touch board, when they have changed."""
@@ -2076,6 +2136,14 @@ def make_handler(hub, token):
                         for k, s in hub.sessions.items()]})
                 if self.path == "/sessions":
                     return self.reply({"text": hub.recent_sessions()})
+                if self.path == "/demo":  # made-up sessions on a touch board's rows, for trying its screens
+                    if not CORE2:
+                        return self.reply({"error": "this board has no sessions screen"}, 400)
+                    scenario = str(a.get("scenario") or "swarm")
+                    if scenario not in ("swarm", "stop"):
+                        return self.reply({"error": "scenario: swarm or stop"}, 400)
+                    hub.start_demo(scenario)
+                    return self.reply({"demo": scenario})
                 if self.path == "/inject" and TEST:
                     return self.reply({"to": "local" if hub.local_command(a["text"]) else hub.route(a["text"])})  # as speech goes
                 wait = min(float(a.get("wait", 0)), 25) if self.path == "/poll" else 0

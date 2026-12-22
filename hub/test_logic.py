@@ -805,6 +805,71 @@ oh.event({"session_id": "f1", "cwd": "/x/radar", "hook_event_name": "Stop"})
 order = [k for k, _ in ob.sent if k in ("O", "F")]
 check("touch board: a finished session reaches the rows before the face says done",
       order[:2] == ["O", "F"] and "\tdone\t" in dict(ob.sent)["O"].decode() and ob.faces()[-1].startswith("done:"))
+# the demo: made-up rows replace the sessions on a touch board for a while; the real ones stay in the hub
+dh = Hub(FakeBoard(), voice)
+dh.event({"session_id": "r1", "cwd": "/x/radar", "hook_event_name": "UserPromptSubmit"})
+real_rows = dh.overview().split("\n")[1:]
+dh.start_demo(at=time.time())
+
+
+def demo_at(t):
+    dh.demo = time.time() - t  # as if started t seconds ago
+    return [r.split("\t") for r in dh.overview().split("\n")[1:]]
+
+
+def sessions_at(t):
+    return {r[2]: (r[1], r[5]) for r in demo_at(t) if r[0] == "0"}
+
+
+first = demo_at(5)
+check("demo: three sessions working, their agents right after them, no real row",
+      [(r[0], r[1], r[2]) for r in first] == [("0", "think", "demo-1"), ("1", "agents", "helper-1"), ("1", "agents", "helper-2"),
+                                               ("0", "run", "demo-2"), ("0", "type", "demo-3"), ("1", "agents", "helper-1"),
+                                               ("1", "agents", "helper-2"), ("1", "agents", "helper-3")]
+      and [r[5] for r in first] == ["0"] * 3 + ["1"] + ["2"] * 4 and dh.listed == [])
+check("demo: the first one done, its agents gone", sessions_at(12)["demo-1"] == ("done", "0")
+      and [r for r in demo_at(12) if r[5] == "0" and r[0] == "1"] == [])
+check("demo: a done one goes after 4 s", "demo-1" not in sessions_at(15) and len(sessions_at(15)) == 2)
+check("demo: two done in the same second", sessions_at(21) == {"demo-2": ("done", "1"), "demo-3": ("done", "2")})
+check("demo: then none", demo_at(25) == [])
+many = demo_at(50)
+check("demo: seven working, colours 0..6, each with 1 or 2 agents, within the 16 rows",
+      sorted(int(r[5]) for r in many if r[0] == "0") == list(range(7)) and len(many) == 16
+      and all(r[1] not in ("done", "idle") for r in many if r[0] == "0")
+      and all(1 <= sum(1 for a in many if a[0] == "1" and a[5] == r[5]) <= 2 for r in many if r[0] == "0"))
+hues = {name: hue for name, (_, hue) in sessions_at(50).items()}
+check("demo: three done at once", sorted(n for n, (s, _) in sessions_at(56).items() if s == "done") == ["demo-4", "demo-5", "demo-6"])
+later = sessions_at(65)
+check("demo: then one by one, each keeping its colour",
+      later == {"demo-7": ("done", hues["demo-7"]), "demo-8": ("done", hues["demo-8"]),
+                "demo-9": ("web", hues["demo-9"]), "demo-10": ("type", hues["demo-10"])})
+check("demo: the last one done", sessions_at(69)["demo-10"] == ("done", hues["demo-10"]))
+check("demo: the hub's own sessions are untouched", list(dh.work) == ["r1"])
+check("demo: it ends by itself and the real rows come back",
+      ["\t".join(r) for r in demo_at(76)] == real_rows)
+check("demo: ended", dh.demo is None)
+dh.start_demo()
+demo_at(50)
+dh.start_demo()
+check("demo: started again while running, it begins anew", len(sessions_at(1)) == 3)
+dh.start_demo("stop")
+check("demo: stop brings the real rows back at once", dh.demo is None and dh.overview().split("\n")[1:] == real_rows)
+dh.start_demo(at=time.time() - 74.6)
+time.sleep(1)
+check("demo: its timer ends it without a screen asking", dh.demo is None)
+server = ThreadingHTTPServer(("127.0.0.1", 0), H.make_handler(dh, "t"))  # the one above is shut down by now
+threading.Thread(target=server.serve_forever, daemon=True).start()
+H.CORE2 = False
+try:
+    call("/demo")
+    refused = False
+except urllib.error.HTTPError as e:
+    refused = e.code == 400
+check("demo: a board without the sessions screen gets none", refused and dh.demo is None)
+H.CORE2 = True
+started = call("/demo") == {"demo": "swarm"} and dh.demo is not None
+check("/demo starts and stops it", started and call("/demo", scenario="stop") == {"demo": "stop"} and dh.demo is None)
+server.shutdown()
 H.CORE2 = False
 kept_volume, kept_bright = tb.volume, tb.brightness
 tb.save_settings = lambda: None  # not the user's own settings file

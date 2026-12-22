@@ -1,5 +1,6 @@
 """Control the hub:  hubctl.py start | quit | status | screen | link | approve on|off
     hubctl.py character [NAME] [--core2]    who is on the screen; without a name, lists them
+    hubctl.py demo [swarm|stop] [--core2]   made-up sessions on a touch board's rows, to try its swarm
     hubctl.py server HOST    use the hub installed on that machine (an ssh host), see deploy/install-server.sh
     hubctl.py server --off   run the hub on this PC again"""
 import json, os, pathlib, signal, socket, subprocess, sys, time, urllib.request
@@ -163,3 +164,7 @@ if __name__ == "__main__":
         print("button approvals", "on" if on else "off")
     elif cmd == "screen":
         print(post("/screen")["path"])
+    elif cmd == "demo":  # made-up sessions on the touch board's rows for about 75 s; "demo stop" ends them
+        names = [x for x in sys.argv[2:] if not x.startswith("--")]
+        r = post("/demo", {"scenario": names[0] if names else "swarm"}, port=8767 if "--core2" in sys.argv else 8765)
+        print("demo stopped" if r["demo"] == "stop" else "demo started: about 75 s")
