@@ -5,7 +5,8 @@
 //              G photo preview (u32 offset + RGB565), L led rgb, S snap, ? hello, X screenshot,
 //              m the mic is off (1) or on (0), for the Freenove board's quick settings,
 //              W a whiteboard card ("RB" then its version; anything else is the Wi-Fi set up over USB),
-//              w a piece of one of its pictures (the cards: Freenove board only, board.h)
+//              w a piece of one of its pictures (the cards: Freenove board only, board.h),
+//              k a timer, an alarm or a pomodoro for the Clock app, from a card's chip ("what\targ\tname\tcard\tchip")
 // The "button" is a finger anywhere on the screen or on the three circles under it.
 // Mic and speaker share a pin: Raoul cannot hear while it speaks, and sends silence meanwhile.
 #include <Arduino.h>
@@ -62,7 +63,7 @@ static void sendFrame(char type, const uint8_t *data, uint32_t len, int to = 0) 
 }
 
 // what the user asks for on the screens: "volume 60", "bright 80", "hear 2", "talk" (the mic on the home),
-// "mute" and "unmute" (the quick settings)
+// "mute" and "unmute" (the quick settings), "chip 7 0" (a whiteboard card's chip tapped: board.h)
 static void uiSend(const char *text) { sendFrame('E', (const uint8_t *)text, strlen(text)); }
 
 static int loudness(const int16_t *pcm, int n) {  // 0..7, roughly logarithmic
@@ -436,6 +437,7 @@ static void handle(char type, uint8_t *buf, uint32_t len, int from) {
       break;
 #ifdef RAOUL_FNK
     case 'w': boardPicture(buf, len); break;
+    case 'k': boardClock((char *)buf); break;
 #endif
     case 'K': if (from == 1) cryptoCheck(buf, len); break;
     case '?': {

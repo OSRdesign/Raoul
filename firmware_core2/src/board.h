@@ -20,19 +20,29 @@
 //     the quick settings, which come over the card. Home closes it and goes home.
 //   A card that comes opens at once, sliding up over the page, unless an alarm rings or a finger is on the quick
 //     settings: then it waits in the history, unseen (a dot on the Board icon and on its row).
-// Included by pages.h (Freenove only), after the Clock app, whose wheel constants it uses.
+//   Chips: after a chips block's labels, a byte a chip may say what a tap does (an older hub sends none: they only
+//     show). Its own acts, from a closed list, the board does: close the card, or open the Home, Notes, Clock or
+//     Settings app (Weather: as its icon does, the hub's forecast). "The hub's" (a timer, an alarm, a pomodoro, words
+//     for the brain: the hub alone knows which) sends E "chip <card> <n>", n counting the card's chips from 0; for the
+//     Clock's, the hub answers with a 'k' frame (clockCommand), and the chip shows a tick, or a cross if the Clock could
+//     not. A chip that does something is lit; under a tap it is pressed a moment. A tap counts while the card stands
+//     still (one that stops it gliding does only that), not in its first half second, and not within 400 ms of the
+//     last chip tapped; a finger that moves drags the card and taps nothing.
+// Included by pages.h (Freenove only), after the Clock app, whose wheel constants and clockCommand it uses.
 #pragma once
 
 static uint32_t hueColor(int hue);  // swarm.h: a session's colour
 static void uiBack(bool home);
 static void uiWake();
+static void boardClose();
 
 // ---- the preview's geometry and colours (hub/whiteboard.py: HDR, TOP, LINE, the WRAP_ widths, COLOURS)
 static const int WB_HDR = 26, WB_TOP = WB_HDR + 4, WB_LINE = 18, WB_BOTTOM = 8;
 static const uint32_t WB_BG = 0x07090D, WB_CARD = 0x181C24, WB_RULE = 0x1E222C, WB_DISC = 0x262A38, WB_HI_ROW = 0x2C3450,
                       WB_BAR = 0x464C5C, WB_BULLET = 0xDE7C5A, WB_HI_TEXT = 0xFFD65A;
 static const uint32_t WB_TONE[6] = {0xEBEEF5, 0x8C94A5, 0xB0C4FF, 0x5ADC78, 0xFFD65A, 0xFF8A8A};  // normal dim accent ok warn bad
-enum : uint8_t { WB_NORMAL, WB_DIM, WB_ACCENT };
+static const uint32_t WB_TAP = 0x2C3450, WB_PRESSED = 0x3C4A88;  // a chip that does something; under the finger
+enum : uint8_t { WB_NORMAL, WB_DIM, WB_ACCENT, WB_OK, WB_WARN, WB_BAD };
 enum : uint8_t { WB_BODY, WB_STRONG, WB_BIG };  // the preview's font roles: 14, 16 and 24 px
 enum : uint8_t { WB_TITLE = 1, WB_TEXT, WB_HEADING, WB_KV, WB_LIST, WB_STEPS, WB_TABLE, WB_IMAGE, WB_CHIPS, WB_DIVIDER, WB_SPACE };
 static const int WB_CARDS = 5, WB_PICS = 3, WB_PIC_W = 300, WB_PIC_H = 160, WB_MAX_TEXT = 1600, WB_MAX_Y = 30000;
@@ -40,6 +50,11 @@ static const uint32_t WB_MAX_DOC = 16384, WB_CAP = 1024 * 1024;
 // the scroll: the alarm wheel's speeds, in px of finger; a pull of WB_PULL px (or a flick down) closes the card
 static const float WB_VMAX = PICK_VMAX * ED_PX, WB_VMIN = 3 * ED_PX;
 static const int WB_PULL = 56, WB_FLICK = 600;
+// what a chip does (hub/whiteboard.py ACT_CODES): nothing, ask the hub, or one of the board's own; any other byte: nothing
+enum : uint8_t { WB_ACT_NONE, WB_ACT_HUB, WB_ACT_CLOSE, WB_ACT_HOME, WB_ACT_NOTES, WB_ACT_WEATHER, WB_ACT_CLOCK, WB_ACT_SETTINGS,
+                 WB_ACTS };
+static const int WB_CHIP_SLOP = 4;  // px around a chip that still count for it (half the gap between two)
+static const uint32_t WB_CHIP_GAP = 400, WB_CHIP_SETTLE = 500, WB_PRESS_MS = 200, WB_SHOWN_MS = 1500;  // ms
 
 // ---- reading a card: never past its end
 struct WbStr { const uint8_t *p; uint16_t n; };
@@ -200,9 +215,14 @@ static bool boardUnseen() {  // the Board icon's dot (launch.h)
 }
 
 // ---- the card on screen: where its blocks are, and the objects of those near
-struct WbPlace { uint16_t off, len; uint8_t type; int16_t y, h; lv_obj_t *box; };
+// chips: a chips block's, chip0: the card's chips before it (a tap names a chip by its number in the card)
+struct WbPlace { uint16_t off, len; uint8_t type; int16_t y, h; lv_obj_t *box; uint8_t chip0, chips; };
 static WbPlace wbPlaces[255];
 static int wbPlaceCount = 0, wbHeight = 0, wbDrawnTop = -1;
+// the chip a tap lit: pressed, then ticked or crossed by the hub's answer, until `until`
+enum : uint8_t { WB_LIT_NONE, WB_LIT_PRESSED, WB_LIT_DONE, WB_LIT_FAILED };
+static struct { uint16_t card; uint8_t chip, look; uint32_t until; } wbLit;
+static uint32_t wbChipTaken = 0, wbOpenedAt = 0;  // the last chip tap taken; when the card last slid up
 static lv_obj_t *wbBox, *wbSheet, *wbBar, *wbHeader, *wbTitle, *wbSub;
 static lv_style_t wbFont[3];
 static char wbBuf[WB_MAX_TEXT + 1];
@@ -258,9 +278,45 @@ static void wbNumber(lv_obj_t *in, int x, int y, int n) {  // a numbered disc, 1
   wbLabel(in, x, y, w, WB_BODY, WB_TONE[WB_ACCENT], s, 0, LV_TEXT_ALIGN_CENTER);
 }
 
+// A chips block: pills in rows, as the preview's _paint has them; the act of each after all the labels (none: they only
+// show). With a box (in) they are made, the one a tap lit as it is lit (chip0: the card's chips before this block).
+// With hit, which chip that does something is under (hx, hy), a few px around it counting: its number in the block
+// and its act, else *hit stays -1. Returns the block's height.
+static int wbChips(WbRd r, const WbKept *k, int chip0, lv_obj_t *in, int hx = 0, int hy = 0, int *hit = nullptr,
+                   uint8_t *hitAct = nullptr) {
+  const int W = SCREEN_W;
+  int count = r.u8(), n = min(count, 4), x = 12, y = 0;
+  WbStr label[4];
+  for (int i = 0; i < count; i++) {
+    WbStr s = r.s8();
+    if (i < n) label[i] = s;
+  }
+  const uint8_t *acts = r.take(count);  // a byte a chip, if there
+  for (int i = 0; i < n; i++) {
+    const char *s = wbText(label[i]);
+    uint8_t act = acts && acts[i] < WB_ACTS ? acts[i] : WB_ACT_NONE;
+    int tw = min(wbWidth(s, &font14), W - 24 - 22), w = tw + 22;
+    if (x > 12 && x + w > W - 12) x = 12, y += 36;
+    if (in) {
+      uint8_t look = k && wbLit.look && wbLit.card == k->id && wbLit.chip == chip0 + i ? wbLit.look : WB_LIT_NONE;
+      panel(in, x, y, w, 28, !act ? WB_DISC : look == WB_LIT_PRESSED ? WB_PRESSED : WB_TAP, 14);
+      if (look == WB_LIT_DONE || look == WB_LIT_FAILED)  // the Clock did it, or could not
+        wbLabel(in, x, y + 4, w, WB_BODY, WB_TONE[look == WB_LIT_DONE ? WB_OK : WB_BAD],
+                look == WB_LIT_DONE ? LV_SYMBOL_OK : LV_SYMBOL_CLOSE, 0, LV_TEXT_ALIGN_CENTER);
+      else
+        wbLabel(in, x + 11, y + 4, tw, WB_BODY, WB_TONE[WB_ACCENT], s, 0, LV_TEXT_ALIGN_CENTER);
+    }
+    if (hit && act && hx >= x - WB_CHIP_SLOP && hx < x + w + WB_CHIP_SLOP && hy >= y - WB_CHIP_SLOP &&
+        hy < y + 28 + WB_CHIP_SLOP)
+      *hit = i, *hitAct = act;
+    x += w + 8;
+  }
+  return y + 38;
+}
+
 // One block, laid out from the top of its own box as the preview's _paint lays it out; with a box (in) its objects
 // are made too. Returns its height. Rows, items and chips stop at the hub's limits, which a card from it never passes.
-static int wbBlock(uint8_t type, WbRd r, const WbKept *k, lv_obj_t *in) {
+static int wbBlock(uint8_t type, WbRd r, const WbKept *k, lv_obj_t *in, int chip0 = 0) {
   const int W = SCREEN_W, VAL_W = (W - 40) * 6 / 10;
   switch (type) {
     case WB_TITLE:
@@ -355,20 +411,7 @@ static int wbBlock(uint8_t type, WbRd r, const WbKept *k, lv_obj_t *in) {
       }
       return h + 8 + (caption.n ? WB_LINE + 2 : 0);
     }
-    case WB_CHIPS: {  // pills, in rows; they only show
-      int n = min((int)r.u8(), 4), x = 12, y = 0;
-      for (int i = 0; i < n; i++) {
-        const char *s = wbText(r.s8());
-        int tw = min(wbWidth(s, &font14), W - 24 - 22), w = tw + 22;
-        if (x > 12 && x + w > W - 12) x = 12, y += 36;
-        if (in) {
-          panel(in, x, y, w, 28, WB_DISC, 14);
-          wbLabel(in, x + 11, y + 4, tw, WB_BODY, WB_TONE[WB_ACCENT], s, 0, LV_TEXT_ALIGN_CENTER);
-        }
-        x += w + 8;
-      }
-      return y + 38;
-    }
+    case WB_CHIPS: return wbChips(r, k, chip0, in);
     case WB_DIVIDER:
       if (in) panel(in, 12, 6, W - 24, 1, WB_RULE, 0);
       return 13;
@@ -381,7 +424,7 @@ static int wbBlock(uint8_t type, WbRd r, const WbKept *k, lv_obj_t *in) {
 static void wbLayout() {
   const WbKept &k = wbRing[wbShown];
   WbHead h;
-  int y = WB_TOP;
+  int y = WB_TOP, chips = 0;
   wbPlaceCount = 0;
   if (wbHeadOf(k.doc, k.len, h)) {
     WbRd r(h.blocks, h.left);
@@ -389,8 +432,11 @@ static void wbLayout() {
     for (int i = 0; i < h.n && wbNext(r, b); i++) {
       int bh = wbBlock(b.type, WbRd(b.p, b.len), &k, nullptr);
       if (y + bh > WB_MAX_Y) break;  // past what LVGL's coordinates hold: never with the hub's 16 KB
-      wbPlaces[wbPlaceCount++] = {(uint16_t)(b.p - k.doc), b.len, b.type, (int16_t)y, (int16_t)bh, nullptr};
+      int n = b.type == WB_CHIPS && b.len ? min((int)b.p[0], 4) : 0;
+      wbPlaces[wbPlaceCount++] = {(uint16_t)(b.p - k.doc), b.len, b.type, (int16_t)y, (int16_t)bh, nullptr,
+                                  (uint8_t)min(chips, 255), (uint8_t)n};
       y += bh;
+      chips += n;
     }
   }
   wbHeight = y + WB_BOTTOM;
@@ -403,7 +449,7 @@ static void wbBuild(WbPlace &p) {
   lv_obj_clear_flag(p.box, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_set_pos(p.box, 0, p.y);
   lv_obj_set_size(p.box, SCREEN_W, p.h);
-  wbBlock(p.type, WbRd(k.doc + p.off, p.len), &k, p.box);
+  wbBlock(p.type, WbRd(k.doc + p.off, p.len), &k, p.box, p.chip0);
 }
 
 static void wbClean() {  // every block's objects gone
@@ -526,7 +572,7 @@ static void wbOpen(int slot, bool keep) {
   say(wbTitle, wbText(h.title));
   wbDrawnTop = -1;
   wbMove();
-  if (!boardOpen || !keep) wbPull = 0, wbSlide(0, 220);
+  if (!boardOpen || !keep) wbPull = 0, wbSlide(0, 220), wbOpenedAt = millis();
   boardOpen = true;
   wbTicked = millis();
   show(wbBox, true);
@@ -638,6 +684,70 @@ static void wbDrag(const Touched &t) {
   wbRelease(-t.v);
 }
 
+// ---- chips that do something (the card on screen)
+// the chip under (x, y) on the screen that does something, a few px around it counting: its number in the card, its act
+static bool wbChipAt(int x, int y, int *chip, uint8_t *act) {
+  if (wbShown < 0 || y < WB_HDR) return false;  // the header is over the sheet
+  const WbKept &k = wbRing[wbShown];
+  int sy = y + wbDrawnTop;
+  for (int i = 0; i < wbPlaceCount; i++) {
+    const WbPlace &p = wbPlaces[i];
+    if (!p.chips || sy < p.y - WB_CHIP_SLOP || sy >= p.y + p.h + WB_CHIP_SLOP) continue;
+    int hit = -1;
+    wbChips(WbRd(k.doc + p.off, p.len), &k, p.chip0, nullptr, x, sy - p.y, &hit, act);
+    if (hit >= 0) return *chip = p.chip0 + hit, true;
+  }
+  return false;
+}
+
+// the chips blocks of the card on screen drawn again: a chip's look changed
+static void wbChipsRedo() {
+  if (!boardOpen || wbShown < 0) return;
+  for (int i = 0; i < wbPlaceCount; i++)
+    if (wbPlaces[i].chips && wbPlaces[i].box) lv_obj_del(wbPlaces[i].box), wbPlaces[i].box = nullptr;
+  wbWindow(wbDrawnTop);
+}
+
+// that chip of that card looks pressed, ticked or crossed for ms (then as it was); WB_LIT_NONE: as it was at once
+static void wbLight(uint16_t card, int chip, uint8_t look, uint32_t ms) {
+  bool shown = boardOpen && wbShown >= 0 && wbRing[wbShown].id == card;
+  bool was = wbLit.look && boardOpen && wbShown >= 0 && wbRing[wbShown].id == wbLit.card;
+  wbLit.card = card, wbLit.chip = (uint8_t)chip, wbLit.look = look, wbLit.until = millis() + ms;
+  if (shown || was) wbChipsRedo();
+}
+
+// a tap on a chip that does something: pressed at once; the hub's act asked of the hub, the board's own done here.
+// Not while the card slides or is pulled, not in its first half second up, not within 400 ms of the last chip.
+static void wbChipTapped(const Touched &t) {
+  int chip;
+  uint8_t act;
+  uint32_t now = millis();
+  if (wbPull || lv_anim_get(wbBox, fallCb) || now - wbOpenedAt < WB_CHIP_SETTLE || !wbChipAt(t.x, t.y, &chip, &act)) return;
+  if (wbChipTaken && now - wbChipTaken < WB_CHIP_GAP) return;
+  wbChipTaken = now;
+  uint16_t id = wbRing[wbShown].id;
+  wbLight(id, chip, WB_LIT_PRESSED, WB_PRESS_MS);
+  if (act == WB_ACT_HUB) {
+    char msg[24];
+    snprintf(msg, sizeof(msg), "chip %u %d", (unsigned)id, chip);
+    return uiSend(msg);  // the hub alone knows what: a 'k' frame (boardClock) may come back
+  }
+  boardClose();  // the board's own: the card goes, and maybe an app comes
+  if (act == WB_ACT_WEATHER) uiSend("forecast 1");  // as the launcher's Weather icon: the hub's forecast
+  else if (act != WB_ACT_CLOSE)
+    uiTurnTo(act == WB_ACT_HOME ? PAGE_HOME : act == WB_ACT_NOTES ? PAGE_NOTES : act == WB_ACT_CLOCK ? PAGE_ALARMS
+                                                                                                    : PAGE_SETTINGS);
+}
+
+// frame 'k', the hub's answer to a chip: "what\targ\tname\tcard\tchip" for the Clock app; the chip (if the card is
+// still kept) ticks if it was done, or shows a cross if the Clock could not (full, or a break going on)
+static void boardClock(char *msg) {
+  char *p = msg, *what = field(p, '\t'), *arg = field(p, '\t'), *name = field(p, '\t'), *card = field(p, '\t');
+  char *chip = field(p, '\t');
+  bool done = clockCommand(what, arg, name);
+  if (*card && *chip && wbFind(atoi(card)) >= 0) wbLight(atoi(card), atoi(chip), done ? WB_LIT_DONE : WB_LIT_FAILED, WB_SHOWN_MS);
+}
+
 static void boardTouched(const Touched &t) {
   switch (t.kind) {
     case G_DRAG: case G_DROP: return wbDrag(t);
@@ -647,8 +757,9 @@ static void boardTouched(const Touched &t) {
     case G_UP: case G_DOWN:  // a swipe that set off from the left edge: a screen at a time
       return wbEase((wbMode == WB_EASE ? wbTo : wbPos) + (t.kind == G_UP ? 1 : -1) * (SCREEN_H - WB_HDR), PICK_SWIPE_MS);
     case G_TAP:
-      if (wbMode == WB_EASE) wbMode = WB_STILL;  // a tap stops it gliding
-      if (t.x >= SCREEN_W - 48 && t.y >= 0 && t.y < WB_HDR + 8) boardClose();  // the chevron
+      if (t.x >= SCREEN_W - 48 && t.y >= 0 && t.y < WB_HDR + 8) return boardClose();  // the chevron
+      if (wbMode == WB_EASE) wbMode = WB_STILL;  // a tap stops it gliding, and does nothing else
+      else if (t.x >= 0) wbChipTapped(t);
       return;
     default: return;
   }
@@ -656,6 +767,7 @@ static void boardTouched(const Touched &t) {
 
 // every loop: the scroll moves, the objects follow it; a card being read keeps the page, as a note being heard does
 static void boardTick() {
+  if (wbLit.look && (int32_t)(millis() - wbLit.until) >= 0) wbLight(wbLit.card, wbLit.chip, WB_LIT_NONE, 0);  // as it was
   if (!boardOpen) return;
   uint32_t now = millis(), dt = now - wbTicked;
   wbTicked = now;

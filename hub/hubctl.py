@@ -1,9 +1,10 @@
 """Control the hub:  hubctl.py start | quit | status | screen | link | approve on|off
     hubctl.py character [NAME] [--core2]    who is on the screen; without a name, lists them
     hubctl.py demo [swarm|stop] [--core2]   made-up sessions on a touch board's rows, to try its swarm
-    hubctl.py board preview recipe|transit|notes [out.png]   draw a sample whiteboard card here, no hub needed
-    hubctl.py board demo [recipe|transit|notes|picture|all] [--core2]   a sample card on the touch board (all: 4 s apart)
+    hubctl.py board preview recipe|transit|notes|chips [out.png]   draw a sample whiteboard card here, no hub needed
+    hubctl.py board demo [recipe|transit|notes|picture|chips|all] [--core2]   a sample card on the touch board (all: 4 s apart)
     hubctl.py board json FILE [--core2]     a card of your own on the touch board: {"title": ..., "blocks": [...]}
+    hubctl.py board stats [--core2]         how often the brain's answers used the board (counts, never words)
     hubctl.py server HOST    use the hub installed on that machine (an ssh host), see deploy/install-server.sh
     hubctl.py server --off   run the hub on this PC again"""
 import json, os, pathlib, signal, socket, subprocess, sys, time, urllib.request
@@ -184,13 +185,28 @@ if __name__ == "__main__":
         print("demo stopped" if r["demo"] == "stop" else "demo started: about 75 s")
     elif cmd == "board":  # a whiteboard card on the touch board: a sample, or a card's JSON from a file
         args = [x for x in sys.argv[2:] if not x.startswith("--")]
+        if args == ["stats"]:  # how often his own brain's answers used the board (counts only, never words)
+            port = 8767 if "--core2" in sys.argv else 8765
+            req = urllib.request.Request(f"http://127.0.0.1:{port}/stats/board",
+                                         headers={"X-Raoul-Token": (HERE / "token").read_text()})
+            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=10) as r:
+                s = json.load(r)
+            pct = lambda x: "-" if x is None else f"{x * 100:.0f}%"
+            print(f"{'turns':14} {'with board':>10} {'rate':>6}")
+            print(f"{'all':14} {s['with_board']:>4} / {s['turns']:<4} {pct(s['rate']):>6}")
+            print(f"{'last ' + str(s['last']['turns']):14} {s['last']['with_board']:>4} / {s['last']['turns']:<4} "
+                  f"{pct(s['last']['rate']):>6}")
+            for b, v in s["by_length"].items():
+                print(f"{b + ' words':14} {v['with_board']:>4} / {v['turns']:<4} {pct(v['rate']):>6}")
+            print(f"pictures: {s['pictures']}" + ("  (a turn is still open)" if s.get("open") else ""))
+            sys.exit(0)
         if args[:1] == ["json"] and len(args) == 2:
             bodies = [(args[1], {"card": json.loads(pathlib.Path(args[1]).read_text(encoding="utf-8"))})]
         elif args[:1] == ["demo"] and len(args) <= 2:
             names = ["recipe", "transit", "notes"] if args[1:] in ([], ["all"]) else args[1:]
             bodies = [(name, {"sample": name}) for name in names]
         else:
-            sys.exit("hubctl.py board demo [recipe|transit|notes|picture|all] | board json FILE | board preview NAME")
+            sys.exit("hubctl.py board demo [recipe|transit|notes|picture|chips|all] | board json FILE | board preview NAME")
         for i, (name, body) in enumerate(bodies):
             if i:
                 time.sleep(4)

@@ -18,8 +18,10 @@ import serial
 import serial.tools.list_ports
 from PIL import Image
 
+import boardstats
 import extras
 import house
+import market
 import weather
 import sounds
 import voicenotes
@@ -35,6 +37,7 @@ NOTE_PAUSE = 2.5  # for a note, dictated after "take a note"
 UNFINISHED = re.compile(r"(?:[,:;\-\u2026]|\.\.\.|\b(?:and|or|but|to|the|a|an|of|for|with|that|because|so|then|my|about|et|ou|mais|de|du|des|le|la|les|un|une|pour|que|qui|avec|parce|donc|puis|mon|ma|mes|sur|dans|\u00e0)) *$", re.I)
 TOKEN_FILE = HERE / "token"
 SETTINGS = HERE / ("settings-core2.json" if os.environ.get("RAOUL_BOARD") == "core2" else "settings.json")
+BOARD_STATS = HERE / "board-stats.json"  # how often his own brain's answers used the board: counts only, never words
 NOTES_FILE = pathlib.Path(os.environ.get("RAOUL_NOTES", str(HERE / "notes.json")))  # optional: [{"text": ..}] read aloud on request
 ROTATE = int(os.environ.get("RAOUL_ROTATE", "270"))  # degrees anticlockwise for pictures
 LATE_SECONDS, REACT_EVERY = 25, 90  # a request left waiting; no two remarks of a kind closer than this
@@ -604,7 +607,10 @@ class Hub:
         self.card_lock = threading.Lock()
         self.board_lock = threading.Lock()  # a whiteboard card's frame, or one piece of its pictures
         self.board_turns = {}  # whiteboard card id -> how many times it was sent: an older send's pictures stop
+        self.card_acts, self.chip_at = {}, 0.0  # the last cards' chips (id -> clock label, acts); the last tap taken
         self.fetch_images = webimage.fetch_all  # a card's web pictures (tests give it a fake network)
+        self.fetch_quotes = market.fetch_all  # a card's price histories (the same)
+        self.board_stats = boardstats.BoardStats(BOARD_STATS)  # how often his own brain's answers use the board
         self.photo_dir = HERE / "shots"  # where see() keeps its photos (both hubs): a photo block shows the latest
         self.manual = None  # the sound of a note recorded with the Rec button on the Notes page, until Stop
         self.manual_stop = threading.Event()
@@ -770,6 +776,8 @@ class Hub:
             return "nobody"
         if s["hears_until"] < time.time():
             return "deaf"
+        if s["name"] == "home" and CORE2:  # a turn of his own brain on the board's Raoul: counted, never its words
+            self.board_stats.begin()
         s["inbox"].put(text)
         self.owed[s["name"]] = time.time()
         return s["name"]
@@ -1528,6 +1536,7 @@ class Hub:
         with self.board_lock:  # a replaced card's pictures stop before its successor goes out
             turn = self.board_turns[card.id] = self.board_turns.get(card.id, 0) + 1
             self.board.send("W", frame)
+            self.keep_acts(card)
         if pieces:
             threading.Thread(target=self.send_pictures, args=(card.id, turn, pieces), daemon=True).start()
         print(f"board card {card.id} \"{ascii_text(card.header)}\": {len(frame)} bytes, {len(pieces)} picture pieces, "
@@ -1537,16 +1546,35 @@ class Hub:
     def card_pictures(self, card):
         """The pictures a card from the brain asks for, made image blocks before the card is sent (it needs their
         sizes): its web links fetched by webimage, all at once within webimage.DEADLINE (about 8 s, so the
-        answer to POST /board may wait that long), and the camera's latest photo. One that cannot be had is
-        left out, with a note that says why."""
+        answer to POST /board may wait that long), its price histories (market.py, side by side with the pictures,
+        same deadline) and the camera's latest photo. One that cannot be had is left out, with a note that says why.
+        Returns what the brain is told about each chart drawn: the figures it can speak."""
         waiting = card.waiting()
+        quotes, got_q = [b for b in waiting if b["source"] == "quote"], {}
+        worker = threading.Thread(target=lambda: got_q.update(r=self.fetch_quotes([b["quote"] for b in quotes])),
+                                  daemon=True)
+        if quotes:
+            worker.start()
         web = [b for b in waiting if b["source"] == "web"]
         got = self.fetch_images([b["url"] for b in web]) if web else []
         for b, (im, why) in zip(web, got):
             card.resolve(b, im, why)
+        facts = []
+        if quotes:
+            worker.join(market.DEADLINE + 1)
+            for b, (s, why) in zip(quotes, got_q.get("r") or [(None, market.TIMED_OUT)] * len(quotes)):
+                im = None
+                if s:
+                    try:
+                        im, b["caption"] = market.picture(s, b["kind"], b["caption"])
+                        facts.append(market.line(s))
+                    except Exception:
+                        im, why = None, "the chart could not be drawn"
+                card.resolve(b, im, why)
         for b in waiting:
             if b["source"] == "photo":
                 card.resolve(b, *self.latest_photo())
+        return facts
 
     def latest_photo(self):
         """(the latest photo see() took, fitted to a card's picture, None) or (None, why not)."""
@@ -1573,6 +1601,60 @@ class Hub:
                     self.board.send("w", piece)
                 except RuntimeError:
                     return
+
+    # ---- a whiteboard card's chips: a tap on one that does something comes as E "chip <card> <n>"
+    CHIP_CARDS, CHIP_GAP = 5, 0.4  # the cards whose acts are kept; seconds between two taps taken
+
+    def keep_acts(self, card):
+        """The acts of a card just sent, by its id (the same id: the new card's), for the last CHIP_CARDS cards.
+        The board has only "the hub's" for them: what a tap does is looked up here. Called with board_lock held."""
+        self.card_acts.pop(card.id, None)
+        self.card_acts[card.id] = (whiteboard.clock_label(card.header), card.chip_acts())
+        while len(self.card_acts) > self.CHIP_CARDS:
+            del self.card_acts[next(iter(self.card_acts))]
+
+    def chip_tapped(self, text):
+        """A chip tapped on the board: its act, found among the kept cards' (never words from the board), done: a
+        timer, a one-off alarm or a pomodoro's focus on the board's Clock app (frame 'k': what, its minutes or HH:MM,
+        the card's title as its name, then the card and the chip, for the board to tick it), or words to his own brain
+        as if they were said (ask). Silent, but for the brain's answer to an ask. An unknown card or chip, one the
+        board does itself, or a tap within CHIP_GAP of the last one taken: nothing, one line in the log."""
+        m = re.fullmatch(r"chip ([0-9]{1,5}) ([0-9]{1,3})", text)
+        with self.board_lock:
+            label, acts = self.card_acts.get(int(m[1]), ("", [])) if m else ("", [])
+            n = int(m[2]) if m else -1
+            act = acts[n] if 0 <= n < len(acts) else None
+            kind, _, arg = (act or "").partition(":")
+            if kind not in whiteboard.HUB_ACTS:
+                return print(f"chip: {ascii_text(text)[:40]!r} is no hub act of a card kept, ignored", flush=True)
+            if time.monotonic() - self.chip_at < self.CHIP_GAP:
+                return print("chip: tapped again too soon, ignored", flush=True)
+            self.chip_at = time.monotonic()
+        print(f"chip {m[1]} {n}: {kind}", flush=True)
+        if kind == "ask":
+            return self.ask_brain(arg)
+        try:
+            self.board.send("k", "\t".join((kind, arg, label if kind != "pomodoro" else "", m[1], str(n))).encode())
+        except RuntimeError as e:
+            print("chip:", e, flush=True)
+
+    def ask_brain(self, words):
+        """Words to his own brain ("home") as if the user had said them, and only to it: never a command of the hub's,
+        never another session (the words are the model's own, from a card)."""
+        with self.state_lock:
+            s = next((s for s in self.sessions.values() if s["name"] == "home"), None)
+        if not s:
+            return self.say("No Claude session is connected.", "en", follow=False)
+        if s["hears_until"] < time.time():
+            return self.say("That session is not listening. Ask it to listen.", "en", follow=False)
+        self.poke()
+        self.override = None
+        if CORE2:  # a turn of his own brain, counted as one said to it is (never its words)
+            self.board_stats.begin()
+        s["inbox"].put(words)
+        self.owed[s["name"]] = time.time()
+        self.chime("sent")
+        self.show_for(30, "think", "Sent!", words)
 
     def overview(self):
         """"volume, timer end, timer label", then a row per session and per agent under it: depth, state, name,
@@ -1716,6 +1798,8 @@ class Hub:
             return
         if text in ("record", "record stop"):
             return self.record_note(text == "record")
+        if text.startswith("chip "):  # a whiteboard card's chip
+            return self.chip_tapped(text)
         what, _, value = text.partition(" ")
         if not value.isdigit():
             return
@@ -2166,6 +2250,14 @@ def make_handler(hub, token):
             self.end_headers()
             self.wfile.write(body)
 
+        def do_GET(self):  # read-only figures, behind the same token
+            if self.headers.get("X-Raoul-Token") != token:
+                self.close_connection = True
+                return self.reply({"error": "bad token"}, 403)
+            if self.path == "/stats/board":  # how often his own brain's answers used the board (counts only)
+                return self.reply(hub.board_stats.stats())
+            return self.reply({"error": "unknown"}, 404)
+
         def do_POST(self):
             # the token header keeps web pages and other users off the microphone and camera
             try:
@@ -2241,17 +2333,23 @@ def make_handler(hub, token):
                 if self.path == "/board":  # a whiteboard card on a touch board: a sample, or a card's JSON
                     if not CORE2:
                         return self.reply({"error": "this board has no screen for cards"}, 400)
-                    sample, spec = a.get("sample"), a.get("card")
+                    sample, spec, facts = a.get("sample"), a.get("card"), []
                     if sample is not None:
                         if str(sample) not in BOARD_SAMPLES:
                             return self.reply({"error": "sample: " + " | ".join(BOARD_SAMPLES)}, 400)
                         card = BOARD_SAMPLES[str(sample)]()
                     elif isinstance(spec, dict):
                         card = whiteboard.Card.from_json(spec)
-                        hub.card_pictures(card)  # its web pictures fetched first: up to webimage.DEADLINE
+                        if a.get("name") == "home":  # his own brain used the board in this answer: counted, no words
+                            hub.board_stats.board(card._pictures())
+                        facts = hub.card_pictures(card)  # its web pictures and quotes fetched first: up to 8 s
                     else:
                         return self.reply({"error": 'send {"sample": name} or {"card": {"title": ..., "blocks": [...]}}'}, 400)
-                    return self.reply(hub.show_card(card))
+                    return self.reply({**hub.show_card(card), **({"facts": facts} if facts else {})})
+                if self.path == "/answered":  # his own brain finished an answer: the turn is counted (board-stats)
+                    if a.get("name") == "home":
+                        hub.board_stats.end()
+                    return self.reply({"ok": True})
                 if self.path == "/inject" and TEST:
                     return self.reply({"to": "local" if hub.local_command(a["text"]) else hub.route(a["text"])})  # as speech goes
                 wait = min(float(a.get("wait", 0)), 25) if self.path == "/poll" else 0
@@ -2273,6 +2371,8 @@ def make_handler(hub, token):
                         print("said:", ascii_text(a["text"]), flush=True)
                     since = a.get("since")
                     since = hub.stops if since is None else since
+                    if a.get("name") == "home":
+                        hub.board_stats.said(a["text"])  # only how many words: never what
                     hub.say(a["text"], a.get("lang"), since=since)
                     return self.reply({"ok": True, "stops": hub.stops, "stopped": hub.stops != since})
                 elif self.path == "/timer":

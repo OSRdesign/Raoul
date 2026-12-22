@@ -2,8 +2,9 @@
 colours, which then travels as an ordinary image block (whiteboard.Card.chart builds it from the brain's chart block).
 
     im = render("bar", ["Mon", "Tue", "Wed"], [3.5, 7, 4.25], unit="kWh")
+    im = render_dense(prices, [(0, "Sep 3"), (13, "Oct 4")], "BTC  3m  USD", 11.0)   # a price history (market.py)
 
-The strings and numbers come cleaned by Card.chart (board_text(), finite, clamped); this module only draws.
+The strings and numbers come cleaned by Card.chart (board_text(), finite, clamped) or market.py; this module only draws.
 One series, so no legend; recessive grid; values printed on the marks when there are at most 6 of them.
 """
 import math
@@ -13,6 +14,7 @@ import whiteboard as WB
 W, H = 300, 120
 S = 3                           # drawn this many times larger, then scaled down: smooth edges
 MAX_POINTS = 12
+DENSE_POINTS = 60               # a dense line (render_dense) takes at most this many values
 PAD = 8
 C = WB.COLOURS
 GRID = (38, 42, 56)             # whiteboard "disc": a grid line, quieter than the text
@@ -80,11 +82,11 @@ def _plain(x, decimals):
     return "0" if s in ("-0", "") else s
 
 
-def tick_text(v, step, div, suf):
+def tick_text(v, step, div, suf, most=3):
     if abs(v) < step / 1e6:
         return "0"
     decimals = max(0, math.ceil(-math.log10(step / div) - 1e-9))
-    return _plain(v / div, min(decimals, 3)) + suf
+    return _plain(v / div, min(decimals, most)) + suf
 
 
 def value_text(v):
@@ -168,4 +170,83 @@ def render(kind, labels, values, unit=""):
             half = _width(s, small) / 2
             x = min(max(x, PAD + half), W - PAD - half)  # a long first or last label stays on the panel
             d.text((x * S, (H - 7) * S), s, font=_font(small), fill=C["dim"], anchor="ms")
+    return im.resize((W, H), Image.LANCZOS)
+
+
+def render_dense(values, ticks=(), head="", change=None):
+    """A dense line (a price history: up to DENSE_POINTS values), 300x120. No dot on each point; the axis spans the
+    values' own range (not from zero), with room above the highest and below the lowest for their numbers, its grid on
+    nice steps; dates only at the given (index, text) ticks; the low and the high written at their points, the last
+    value at the line's end; head at the top left, change (a percentage) at the top right, ok when up, bad when down."""
+    from PIL import Image, ImageDraw
+    values = [float(v) for v in list(values)[:DENSE_POINTS]]
+    n = len(values)
+    im = Image.new("RGB", (W * S, H * S), C["bg"])
+    d = ImageDraw.Draw(im)
+    d.rounded_rectangle([0, 0, W * S - 1, H * S - 1], 10 * S, fill=C["card"])
+    small, label = 10, 11
+    vlo, vhi = min(values), max(values)
+    ilo, ihi = values.index(vlo), values.index(vhi)
+    dlo, dhi = vlo, vhi
+    if dhi - dlo < 1e-12 * max(1.0, abs(dhi)):  # flat: a little room either side
+        pad = abs(dhi) * 0.01 or 1.0
+        dlo, dhi = dlo - pad, dhi + pad
+    y0, y1, room = 22, H - 20, 12
+    per = (y1 - y0 - 2 * room) / (dhi - dlo)  # px per unit
+    lo, hi = dlo - room / per, dhi + room / per  # the range shown
+    step = scale(dlo, dhi, ticks=4)[2]
+    k0, k1 = math.ceil(lo / step - 1e-9), math.floor(hi / step + 1e-9)
+    if k1 - k0 > 4:  # at most 5 grid lines in 78 px
+        step *= 2
+        k0, k1 = math.ceil(lo / step - 1e-9), math.floor(hi / step + 1e-9)
+    tidy = lambda x: float(f"{x:.12g}")
+    grid = [tidy(k * step) for k in range(k0, k1 + 1)]
+    div, suf = _unit_of(max(abs(lo), abs(hi)))
+    texts = [tick_text(t, step, div, suf, most=8) for t in grid]
+    last = value_text(values[-1])
+    x0 = PAD + max([_width(t, small) for t in texts] or [0]) + 6
+    x1 = W - PAD - _width(last, label) - 7
+    Y = lambda v: y1 - (v - lo) / (hi - lo) * (y1 - y0)
+    X = lambda i: x0 + (x1 - x0) * i / (n - 1) if n > 1 else (x0 + x1) / 2
+    for t, s in zip(grid, texts):
+        y = Y(t)
+        d.line([x0 * S, y * S, x1 * S, y * S], fill=GRID, width=S)
+        d.text(((x0 - 5) * S, y * S), s, font=_font(small), fill=C["dim"], anchor="rm")
+    pts = [(X(i) * S, Y(v) * S) for i, v in enumerate(values)]
+    if n > 1:
+        d.polygon([(pts[0][0], y1 * S)] + pts + [(pts[-1][0], y1 * S)], fill=_blend(C["accent"], C["card"], 0.16))
+        d.line(pts, fill=C["accent"], width=2 * S, joint="curve")
+    for i, below in ((ihi, False), (ilo, True)):  # the high and the low, unless the last one says it
+        if i == n - 1 or (below and ilo == ihi):
+            continue
+        px, py = pts[i]
+        s = value_text(values[i])
+        half = _width(s, small) / 2
+        x = min(max(px / S, x0 + half), W - PAD - half)
+        top = py / S + 5 if below else py / S - 5 - 9
+        lx, ly = pts[-1][0] / S, pts[-1][1] / S  # the last value's tag: x from lx, y around ly
+        if x + half > lx - 4 and top < ly + 9 and top + 9 > ly - 9:
+            continue  # it would cover the last value's tag, which is near enough to say it
+        r = 2.5 * S
+        d.ellipse([px - r, py - r, px + r, py + r], fill=C["accent"])
+        d.text((x * S, py + (5 * S if below else -5 * S)), s, font=_font(small), fill=C["dim"],
+               anchor="mt" if below else "ms")
+    px, py = pts[-1]
+    r = 3.5 * S
+    d.ellipse([px - r, py - r, px + r, py + r], fill=C["accent"], outline=C["card"], width=S)
+    d.text((px + 7 * S, py), last, font=_font(label), fill=C["normal"], anchor="lm")
+    for i, s in ticks:
+        if not 0 <= i < n:
+            continue
+        half = _width(s, small) / 2
+        x = min(max(X(i), PAD + half), W - PAD - half)
+        d.text((x * S, (H - 6) * S), s, font=_font(small), fill=C["dim"], anchor="ms")
+    right = W - PAD
+    if change is not None and math.isfinite(change):
+        ch = f"{change:+.1f}%" if abs(change) < 1000 else f"{change:+,.0f}%"
+        tone = C["ok"] if change > 0.05 else C["bad"] if change < -0.05 else C["dim"]
+        d.text((right * S, 5 * S), ch, font=_font(label), fill=tone, anchor="rt")
+        right -= _width(ch, label) + 8
+    if head:
+        d.text((PAD * S, 5 * S), _fit(head, right - PAD, label), font=_font(label), fill=C["normal"], anchor="lt")
     return im.resize((W, H), Image.LANCZOS)

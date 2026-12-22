@@ -1472,3 +1472,45 @@ static void clockBegin() {
   pomoLoad();
   alertBegin();
 }
+
+// ---- asked for by the hub (frame 'k', for a whiteboard chip: board.h): a timer of `arg` minutes, an alarm once at
+// `arg` (HH:MM; one already there at that time, once, is only switched on), a pomodoro's focus. `label` names the timer
+// or a new alarm. Done as the app's own buttons do it, within the same limits: false when it cannot be (three timers
+// running, eight alarms, a pomodoro on a break or paused, an argument out of range).
+static bool clockCommand(const char *what, const char *arg, const char *label) {
+  if (!strcmp(what, "timer")) {
+    int n = strlen(arg), m = atoi(arg);
+    if (n < 1 || n > 3 || strspn(arg, "0123456789") != (size_t)n || m < TIMER_MIN || m > TIMER_MAX || userTimers() >= USER_TIMERS)
+      return false;
+    timerStart((uint32_t)m * 60000u, label, false);
+    clockBuilt = false;
+    return true;
+  }
+  if (!strcmp(what, "alarm")) {
+    if (strlen(arg) != 5 || arg[2] != ':' || strspn(arg, "0123456789") != 2 || strspn(arg + 3, "0123456789") != 2) return false;
+    int h = atoi(arg), m = atoi(arg + 3);
+    if (h > 23 || m > 59) return false;
+    editorClose();  // an alarm open in the editor is kept as it stands: the list is sorted again
+    Alarm *a = nullptr;
+    for (int i = 0; i < alarmCount && !a; i++)
+      if (alarms[i].hour == h && alarms[i].minute == m && !alarms[i].days) a = &alarms[i];
+    if (!a) {
+      if (alarmCount >= MAX_ALARMS) return false;
+      a = &alarms[alarmCount++];
+      *a = Alarm();
+      a->hour = h, a->minute = m;
+      strlcpy(a->label, label, sizeof(a->label));
+    }
+    a->on = true, a->missed = false;
+    alarmsSort();
+    alarmsSave();
+    clockBuilt = false;
+    return true;
+  }
+  if (!strcmp(what, "pomodoro")) {
+    pomoEditClose();
+    pomoDo(PA_START_FOCUS);  // from idle, or after a break; going on already: it stays as it is
+    return pomo.state == PO_RUN && pomo.phase == PH_FOCUS;
+  }
+  return false;
+}

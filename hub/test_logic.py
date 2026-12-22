@@ -7,6 +7,7 @@ from hub import Hub
 import pathlib, sys, tempfile
 sys.modules["hub"].SETTINGS = pathlib.Path(tempfile.mkdtemp()) / "settings.json"  # never the real one
 sys.modules["hub"].APPROVE_FLAG = sys.modules["hub"].SETTINGS.parent / "approve.on"
+sys.modules["hub"].BOARD_STATS = sys.modules["hub"].SETTINGS.parent / "board-stats.json"  # never the real one
 import os
 os.environ.pop("RAOUL_MIRROR", None)
 
@@ -1036,6 +1037,60 @@ check("/board: a card during a conversation sends only the card, and the convers
       and dh.override is None)
 dh.talking.clear()
 dh.follow_until = 0
+# a price history on the board: fetched by the hub (a fake CoinGecko and Stooq here), drawn, its figures said back
+import market as MK
+import test_market as TM
+qnet = TM.Net(TM.services())
+dh.fetch_quotes = functools.partial(MK.fetch_all, resolver=qnet.resolve, transport=qnet.transport,
+                                    log=lambda *a, **k: None)  # kept: no test may reach the real services
+TM.fresh()
+dh.board.sent.clear()
+r = call("/board", card={"title": "Bitcoin", "blocks": [
+    {"type": "title", "text": "Bitcoin"}, {"type": "chart", "quote": {"kind": "crypto", "symbol": "BTC", "range": "3m"}},
+    {"type": "chart", "quote": {"kind": "crypto", "symbol": "NOPE"}}]})
+card = WB.Card.decode(dh.board.sent[0][1]) if dh.board.sent else None
+check("/board: a quote chart is fetched and drawn before the card goes, its figures in the answer; one with no data "
+      "is left out and the note says why",
+      card is not None and [(b["type"], b.get("w"), b.get("h"), b.get("caption")) for b in card.blocks]
+      == [("title", None, None, None), ("image", 300, 120, "Bitcoin, 3m")]
+      and len(r.get("facts", [])) == 1 and r["facts"][0].startswith("chart BTC 3m: ")
+      and r["facts"][0].endswith("currency USD")
+      and r["notes"] == ["block 3 (chart): chart not shown: no price data for that symbol"]
+      and {c[1] for c in qnet.calls} <= {"api.coingecko.com"})
+time.sleep(0.5)  # its pieces go out
+
+
+def get(path, token="t"):
+    req = urllib.request.Request(f"http://127.0.0.1:{server.server_port}{path}", headers={"X-Raoul-Token": token})
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=20) as answer:
+            return answer.status, json.load(answer)
+    except urllib.error.HTTPError as e:
+        return e.code, None
+
+
+# how often his own brain's answers use the board: one turn per thing said to it, counted, never its words
+import boardstats
+dh.board_stats = boardstats.BoardStats(pathlib.Path(tempfile.mkdtemp()) / "board-stats.json")  # from nothing
+dh.register("t", "home", 20)
+dh.route("how is bitcoin doing lately")
+call("/say", text="Bitcoin rose eleven percent in three months.")
+call("/board", card={"title": "Bitcoin", "blocks": [{"type": "text", "text": "up"}, {"type": "photo"}]})
+call("/answered")
+dh.route("thanks a lot")
+call("/say", text="You are welcome, anytime you need a figure just ask me and I will look it up for you.")
+call("/answered")
+code, stats = get("/stats/board")
+while not dh.sessions["t"]["inbox"].empty():
+    dh.sessions["t"]["inbox"].get_nowait()
+check("GET /stats/board: a turn with a board call (one picture) and one without, by length of the spoken reply",
+      code == 200 and stats["turns"] == 2 and stats["with_board"] == 1 and stats["pictures"] == 1
+      and stats["by_length"]["0-8"]["with_board"] == 1 and stats["by_length"]["21+"] == {"turns": 0, "with_board": 0, "rate": None}
+      and stats["by_length"]["9-20"]["turns"] == 1 and stats["last"]["rate"] == 0.5)
+saved = dh.board_stats.path.read_text(encoding="utf-8") if dh.board_stats.path.exists() else ""
+check("GET /stats/board needs the token; the counts file never holds what was said",
+      get("/stats/board", "wrong")[0] == 403 and get("/stats/other")[0] == 404 and saved
+      and not any(w in saved for w in ("bitcoin", "Bitcoin", "thanks", "welcome", "percent")))
 # the brain's board tool (mcp_server.py): its schema is whiteboard.Card.from_json's, its call goes to POST /board
 os.environ.setdefault("RAOUL_CHANNEL", "0")  # importing it must not look for a channel
 import mcp_server as M
@@ -1083,6 +1138,11 @@ try:
           said.startswith("shown (trimmed: block 3 (image): image not shown: not a public https address; ") and "more than 20" in said and "icon" in said and "image" in said
           and sent_card is not None and sent_card.blocks[0]["icon"] == "" and len(sent_card.blocks[1]["items"]) == 20
           and len(sent_card.blocks) == 2)
+    time.sleep(0.5)
+    said = M.call("board", {"title": "BTC", "blocks": [
+        {"type": "chart", "quote": {"kind": "crypto", "symbol": "BTC", "range": "3m"}}]})[0]["text"]
+    check("board tool: a quote chart's figures are said back to the brain, to speak",
+          said.startswith("shown; chart BTC 3m: ") and " -> " in said and said.endswith("currency USD"))
     H.CORE2 = False
     dh.board.sent.clear()
     said = M.call("board", example)[0]["text"]
@@ -1289,8 +1349,15 @@ check("a recording with no words says so", [d for k, d in nb.sent if k == "D" an
 # the whiteboard's toolbox: cards, their bytes, their previews (test_whiteboard.py runs alone too)
 import test_whiteboard
 test_whiteboard.run(check)
+# a whiteboard card's tappable chips, the hub's side (test_chips.py runs alone too)
+import test_chips
+test_chips.run(check)
 # the web pictures' guards (test_webimage.py runs alone too)
 TW.run(check)
+# market charts and the board trigger counter (test_market.py, test_boardstats.py run alone too)
+TM.run(check)
+import test_boardstats
+test_boardstats.run(check)
 print("FAILED:" if failures else "all passed", failures or "")
 hub.quit.set()
 sys.exit(1 if failures else 0)

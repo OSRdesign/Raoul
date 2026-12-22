@@ -6,8 +6,13 @@ import whiteboard as WB
 from whiteboard import Card
 
 
+def wired(blocks):
+    """The blocks as the board gets them: a chip's act of the hub's is only "hub" there (its words stay on the hub)."""
+    return [{**b, "acts": [WB.ACT_NAMES[WB._act_code(a)] for a in b["acts"]]} if b.get("acts") else b for b in blocks]
+
+
 def same(a, b):
-    return (a.header, a.id, a.blocks) == (b.header, b.id, b.blocks)
+    return (a.header, a.id, wired(a.blocks)) == (b.header, b.id, wired(b.blocks))
 
 
 def round_trip(card):
@@ -137,6 +142,7 @@ def run(check):
           not tool.notes and tool.blocks[1]["rows"][1] == ["14:47", "19"] and tool.blocks[1]["hi"] == 0)
 
     _pictures(check, pic)
+    _chips(check)
 
     # ids
     a, b2 = Card("a"), Card("b")
@@ -433,6 +439,98 @@ def _characters(check):
     clean = Card.from_json({"title": "Next buses",
                             "blocks": [{"type": "text", "text": "Caf\u00e9 cr\u00e8me \u00e0 9 \u00b0C"}]})
     check("whiteboard: a card of plain and Latin-1 text has no note", not clean.notes)
+
+
+def _old_chips(frame):
+    """The labels of every chips block as a board from before acts reads them: n, the labels, the rest unread."""
+    out, r = [], WB._Reader(frame)
+    r.take(6)
+    n = r.u8()
+    r.s8()
+    for _ in range(n):
+        t, size = r.u8(), r.u16()
+        p = WB._Reader(r.take(size))
+        if t == WB.BLOCKS["chips"]:
+            out.append([p.s8() for _ in range(p.u8())])
+    return out
+
+
+def _chips(check):
+    """Tappable chips: the closed list of acts, the byte a chip after the labels, what an older board still reads."""
+    good = {"timer:10": "timer:10", " Timer: 120 ": "timer:120", "timer:1": "timer:1", "alarm:7:30": "alarm:07:30",
+            "alarm:23:59": "alarm:23:59", "alarm:00:00": "alarm:00:00", "pomodoro": "pomodoro", "POMODORO": "pomodoro",
+            "close": "close", "open:Clock": "open:clock", "ask: give me the next buses ": "ask:give me the next buses",
+            "ask:" + "x" * 80: "ask:" + "x" * 80, **{f"open:{p}": f"open:{p}" for p in WB.OPEN_PAGES}}
+    bad = ["timer:0", "timer:121", "timer:-5", "timer:1.5", "timer:10 min", "timer:", "timer", "alarm:24:00",
+           "alarm:07:60", "alarm:0730", "alarm:7", "alarm:", "pomodoro:25", "close:now", "open:garage", "open:",
+           "open", "ask:", "ask:   ", "ask:!!!", "ask:" + "x" * 81, "hub", "delete:all", "shell:rm", "", "timer10",
+           None, 5, ["timer:10"], {"act": "close"}]
+    got = {k: WB.chip_act(k) for k in good}
+    check("chips: every act of the closed list is taken, in its plain form",
+          all(got[k] == (v, None) for k, v in good.items()))
+    check("chips: anything else is no act, and says why (ranges, HH:MM, words, the pages)",
+          all(WB.chip_act(v)[0] is None and WB.chip_act(v)[1] for v in bad)
+          and "1 to 120" in WB.chip_act("timer:121")[1] and "80" in WB.chip_act("ask:" + "y" * 81)[1]
+          and "HH:MM" in WB.chip_act("alarm:25:00")[1] and "clock" in WB.chip_act("open:x")[1])
+
+    card = Card.from_json({"title": "Pasta", "id": 31, "blocks": [
+        {"type": "chips", "labels": [{"label": "Timer 10 min", "act": "timer:10"}, "Plain",
+                                     {"label": "Clock", "act": "open:clock"}, {"label": "Bad", "act": "shell:rm -rf"}]},
+        {"type": "text", "text": "between"},
+        {"type": "chips", "labels": [{"label": "Next buses", "act": "ask:give me the next buses"},
+                                     {"label": "A label much longer than twenty-four", "act": "close"},
+                                     {"act": "pomodoro"}, {"text": "Focus", "act": "pomodoro"}, "fourth", "fifth"]},
+        {"type": "chips", "labels": {"label": "Alone", "act": "alarm:6:05"}},
+        {"type": "chips", "items": ["Old style"]}]})
+    blocks = [b for b in card.blocks if b["type"] == "chips"]
+    notes = " | ".join(card.notes)
+    check("chips: objects {label, act} and plain labels mix; a bad act only shows, with a note naming the acts",
+          blocks[0] == {"type": "chips", "labels": ["Timer 10 min", "Plain", "Clock", "Bad"],
+                        "acts": ["timer:10", None, "open:clock", None]}
+          and "chip 'Bad': not an act (unknown), it only shows; acts: timer:MINUTES" in notes)
+    check("chips: labels cut to 24 characters, a chip with no label dropped, 4 at most, a lone object is one chip",
+          blocks[1]["labels"] == ["Next buses", "A label much longer t...", "Focus", "fourth"]
+          and blocks[1]["acts"] == ["ask:give me the next buses", "close", "pomodoro", None]
+          and "cut to 24 characters" in notes and "empty chips dropped" in notes and "more than 4 chips" in notes
+          and blocks[2] == {"type": "chips", "labels": ["Alone"], "acts": ["alarm:06:05"]}
+          and blocks[3] == {"type": "chips", "labels": ["Old style"]})
+    check("chips: the card's acts in order, a tap's number counting every chip",
+          card.chip_acts() == ["timer:10", None, "open:clock", None, "ask:give me the next buses", "close", "pomodoro",
+                               None, "alarm:06:05", None])
+
+    frame = card.encode()
+    back = Card.decode(frame)
+    acts = [b.get("acts") for b in back.blocks if b["type"] == "chips"]
+    check("chips: on the wire the hub's acts are only 'hub'; the board's own come back as they are",
+          acts == [["hub", None, "open:clock", None], ["hub", "close", "hub", None], ["hub"], None]
+          and same(card, back) and not back.notes)
+    check("chips: the words of the hub's acts never reach the board",
+          all(w not in frame for w in (b"timer", b"alarm", b"pomodoro", b"ask", b"give me", b"06:05")))
+    lone = [b for b in back.blocks if b["type"] == "chips"]
+    check("chips: a byte a chip after the labels, only when one does something",
+          Card("x", id=1).chips(["Yes", "No"]).encode().endswith(b"\x09\x08\x00\x02\x03Yes\x02No")
+          and Card("x", id=1).chips([{"label": "Yes", "act": "close"}, "No"]).encode().endswith(
+              b"\x09\x0a\x00\x02\x03Yes\x02No\x02\x00") and len(lone) == 4)
+    check("chips: a board from before acts still reads every label",
+          _old_chips(frame) == [b["labels"] for b in blocks]
+          and _old_chips(WB.sample_chips().encode()) == [b["labels"] for b in WB.sample_chips().blocks
+                                                          if b["type"] == "chips"])
+    plain = Card("x", id=2).chips(["a", "b"]).encode()  # its chips block: 09 05 00, then 02 01 'a' 01 'b'
+    odd = plain[:-8] + b"\x09\x07\x00" + plain[-5:] + b"\x63\x01"  # two act bytes: 99 (unknown) and hub
+    got = Card.decode(odd)
+    short = plain[:-8] + b"\x09\x06\x00" + plain[-5:] + b"\x02"  # one act byte for two chips: no acts
+    check("chips: an unknown act code only shows (noted); too few act bytes are no acts",
+          got.blocks[0].get("acts") == [None, "hub"] and "unknown chip act 99, it only shows" in got.notes
+          and "acts" not in Card.decode(short).blocks[0])
+    check("chips: a timer's or an alarm's name is the card's title, as many whole words as fit 11 bytes",
+          WB.clock_label("Potato gratin") == "Potato" and WB.clock_label("Next buses") == "Next buses"
+          and WB.clock_label("Donaudampfschiff") == "Donaudampfs" and WB.clock_label("") == ""
+          and WB.clock_label("\u00e9t\u00e9 \u00e9t\u00e9 x") == "\u00e9t\u00e9 \u00e9t\u00e9"
+          and WB.clock_label("\u00e9" * 9) == "\u00e9" * 5)
+    im = Card("x", id=3).chips([{"label": "Tap", "act": "close"}, "Show"]).preview(height=None)
+    second = 12 + WB.text_width("Tap") + 22 + 8  # where the second chip starts
+    check("chips: the preview lights a chip that does something (the board's 'tap' fill), not the others",
+          im.getpixel((15, WB.TOP + 14)) == WB.COLOURS["tap"] and im.getpixel((second + 3, WB.TOP + 14)) == WB.COLOURS["disc"])
 
 
 def _alone_round_trip(b):

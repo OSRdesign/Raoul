@@ -36,6 +36,8 @@ MAX_STEPS = 12
 MAX_ROWS = 12
 MAX_COLS, MIN_COLS = 4, 2
 MAX_CHIPS = 4
+MAX_CHIP = 24           # characters: a chip's label
+MAX_ASK = 80            # characters: the words of a chip's ask: act
 MAX_IMAGES = 3
 IMAGE_W, IMAGE_H = 300, 160
 CHART_POINTS = 12       # a chart's values (and labels)
@@ -50,6 +52,15 @@ NAMES = {v: k for k, v in BLOCKS.items()}
 TONES = ("normal", "dim", "accent", "ok", "warn", "bad")  # wire codes 0..5
 SESSION_TONE = 0x10     # a session colour n (1..6) is the tone code 0x10 + n
 FLAG_DEFLATE = 0x01     # card flags bit 0, reserved: image pixels deflated. TODO: never set yet, pixels go raw
+# What a tapped chip does: a closed list. The hub's own acts (a timer, an alarm, a pomodoro, an ask) travel as "hub"
+# only: their words stay on the hub, which a tap asks (E "chip <card> <n>", hub.py chip_tapped). The board does the
+# others itself. On the wire, a byte a chip after its block's labels (0: it only shows).
+OPEN_PAGES = ("home", "notes", "weather", "clock", "settings")
+ACT_CODES = {None: 0, "hub": 1, "close": 2, **{f"open:{p}": 3 + i for i, p in enumerate(OPEN_PAGES)}}
+ACT_NAMES = {v: k for k, v in ACT_CODES.items()}
+HUB_ACTS = ("timer", "alarm", "pomodoro", "ask")
+ACTS_HELP = ("timer:MINUTES (1..120), alarm:HH:MM, pomodoro, ask:WORDS (80 characters at most), "
+             "open:" + "|".join(OPEN_PAGES) + ", close")
 
 # the swarm's session hues (firmware_core2/src/swarm.h HUE_DEG, its hues 0..5 are session colours 1..6 here)
 HUE_DEG = (209, 137, 299, 43, 252, 349)
@@ -65,6 +76,7 @@ def _hsv(deg, mx=255, mn=115):  # swarm.h hsv(): a light colour of that hue
 COLOURS = {
     "bg": (7, 9, 13), "card": (24, 28, 36), "line": (30, 34, 44), "disc": (38, 42, 56), "hi_row": (44, 52, 80),
     "bar": (70, 76, 92), "bullet": (222, 124, 90), "hi_text": (255, 214, 90),
+    "tap": (44, 52, 80), "pressed": (60, 74, 136),  # a chip that does something; under the finger (the board's own)
     "normal": (235, 238, 245), "dim": (140, 148, 165), "accent": (176, 196, 255), "ok": (90, 220, 120),
     "warn": (255, 214, 90), "bad": (255, 138, 138),
     **{f"session{n}": _hsv(HUE_DEG[n - 1]) for n in range(1, 7)},
@@ -241,6 +253,61 @@ def _show(v):  # a short picture of a bad value, for a note
     return s if len(s) <= 24 else s[:21] + "..."
 
 
+# ---- what a chip does
+def chip_act(v):
+    """(the act in its plain form, None), or (None, why not): only what ACTS_HELP lists. timer:10, alarm:7:30 (made
+    alarm:07:30), pomodoro, ask:give me the next buses, open:clock, close. The kind may be in capitals; nothing else
+    is mended: a number out of range or words too long make no act."""
+    if not isinstance(v, str):
+        return None, "not text"
+    kind, colon, arg = v.strip().partition(":")
+    kind, arg = kind.strip().lower(), arg.strip()
+    if kind == "timer":
+        if re.fullmatch(r"\d{1,3}", arg) and 1 <= int(arg) <= 120:
+            return f"timer:{int(arg)}", None
+        return None, "a timer is 1 to 120 minutes"
+    if kind == "alarm":
+        m = re.fullmatch(r"(\d{1,2}):(\d{2})", arg)
+        if m and int(m[1]) <= 23 and int(m[2]) <= 59:
+            return f"alarm:{int(m[1]):02d}:{m[2]}", None
+        return None, "an alarm is a time of day, HH:MM"
+    if kind in ("pomodoro", "close"):
+        return (kind, None) if not arg else (None, f"{kind} takes nothing after it")
+    if kind == "open" and arg.lower() in OPEN_PAGES:
+        return f"open:{arg.lower()}", None
+    if kind == "open":
+        return None, "open takes " + "|".join(OPEN_PAGES)
+    if kind == "ask":
+        words = _clean(arg, False)
+        if not re.search(r"\w", words):
+            return None, "ask needs words"
+        if len(words) > MAX_ASK:
+            return None, f"ask is {MAX_ASK} characters at most"
+        return "ask:" + words, None
+    return None, "unknown"
+
+
+def _act_code(act):
+    """The byte a chip's act travels as: the hub's own acts as "hub", never their words."""
+    if act in ACT_CODES:
+        return ACT_CODES[act]
+    return ACT_CODES["hub"] if isinstance(act, str) and act.partition(":")[0] in HUB_ACTS else 0
+
+
+def clock_label(title, most=11):
+    """A timer's or an alarm's name on the board, from a card's title: its first words that fit `most` UTF-8 bytes
+    (the board keeps 11), or the start of its first word; whole characters always."""
+    out = ""
+    for word in str(title).split():
+        more = f"{out} {word}" if out else word
+        if len(more.encode("utf-8")) > most:
+            break
+        out = more
+    if not out:
+        out = str(title).strip().encode("utf-8")[:most].decode("utf-8", "ignore")
+    return out
+
+
 # ---- pixels: RGB565, big endian (the board draws with LV_COLOR_16_SWAP)
 def _to565(im):
     import numpy as np
@@ -294,8 +361,11 @@ def _encode_block(b):
         p += b"".join(_s8(x) for x in b["head"]) + b"".join(_s8(x) for row in b["rows"] for x in row)
     elif t == "image":
         p = struct.pack("<BHH", b["slot"], b["w"], b["h"]) + _s8(b["caption"])
-    elif t == "chips":
-        p = bytes([len(b["labels"])]) + b"".join(_s8(x) for x in b["labels"])
+    elif t == "chips":  # the acts after the labels, only when one does something: an older board reads up to them
+        n, acts = len(b["labels"]), b.get("acts") or []
+        p = bytes([n]) + b"".join(_s8(x) for x in b["labels"])
+        if any(acts):
+            p += bytes(_act_code(a) for a in (list(acts) + [None] * n)[:n])
     elif t == "divider":
         p = b""
     else:  # space
@@ -364,8 +434,17 @@ def _decode_block(card, t, r):
     if t == "image":
         slot, w, h = struct.unpack("<BHH", r.take(5))
         return {"type": t, "slot": slot, "w": w, "h": h, "caption": r.s8()}
-    if t == "chips":
-        return {"type": t, "labels": [r.s8() for _ in range(r.u8())]}
+    if t == "chips":  # a byte a chip after the labels, if they are there (an older hub sends none: all only show)
+        block = {"type": t, "labels": [r.s8() for _ in range(r.u8())]}
+        if len(r.d) - r.i >= len(block["labels"]) > 0:
+            acts = []
+            for code in r.take(len(block["labels"])):
+                if code not in ACT_NAMES:
+                    card._note(f"unknown chip act {code}, it only shows")
+                acts.append(ACT_NAMES.get(code))
+            if any(acts):
+                block["acts"] = acts
+        return block
     if t == "divider":
         return {"type": t}
     return {"type": t, "px": r.u8()}  # space
@@ -791,9 +870,11 @@ class Card:
         return {"type": "image", "slot": slot, "w": w, "h": h, "caption": self._s(caption, MAX_SHORT, where)}
 
     # ---- pictures the brain asks for: a chart drawn here at once; a web link or the camera's photo the hub fetches
-    def chart(self, kind="bar", labels=None, values=None, title="", unit=""):
+    def chart(self, kind=None, labels=None, values=None, title="", unit="", quote=None):
         """A bar or line chart of at most CHART_POINTS numbers, drawn by the hub (charts.py) into an image block
-        captioned with its title. Numbers that are not finite or are huge are mended and noted."""
+        captioned with its title. Numbers that are not finite or are huge are mended and noted. With a quote
+        {kind crypto|stock, symbol, range, currency} instead of numbers, it is pending: /board fetches the price
+        history (market.py) and draws it, a line unless kind says bar."""
         where = self._at("chart")
         if not where:
             return self
@@ -801,6 +882,10 @@ class Card:
             self._note(f"{where}: more than {MAX_IMAGES} images, dropped")
             return self
         k = kind.strip().lower() if isinstance(kind, str) else kind
+        if quote is not None:
+            return self._quote(where, k, quote, title, labels is not None or values is not None)
+        if k is None:
+            k = "bar"
         if k not in ("bar", "line"):
             self._note(f"{where}: kind {_show(kind)} is not bar or line, bar used")
             k = "bar"
@@ -831,6 +916,24 @@ class Card:
         import charts
         im = charts.render(k, names, nums, self._s(unit, 16, where + " unit"))
         return self._add(where, self._picture(im, title, where))
+
+    def _quote(self, where, kind, quote, title, numbers):
+        """A chart of a price history, pending until /board fetches it (market.py checks the quote here already)."""
+        import market
+        try:
+            q, notes = market.check(quote)
+        except market.Refused as e:
+            self._note(f"{where}: chart not shown: {e}")
+            return self
+        for n in notes:
+            self._note(f"{where}: {n}")
+        if numbers:
+            self._note(f"{where}: labels and values are left out: a quote brings its own numbers")
+        if kind not in (None, "bar", "line"):
+            self._note(f"{where}: kind {_show(kind)} is not bar or line, line used")
+        block = {"type": "pending", "source": "quote", "where": where, "quote": q, "kind": kind if kind == "bar" else "line",
+                 "caption": self._s(title, MAX_SHORT, where) if title else ""}
+        return self._add(where, block)
 
     def pending(self, source, caption="", url=None):
         """A picture the hub has yet to fetch (source "web", a link) or take from its camera's last photo ("photo").
@@ -864,16 +967,51 @@ class Card:
         if new is None:
             del self.blocks[i]
             if im is None:
-                self._note(f"{block['where']}: image not shown: {reason or 'it could not be loaded'}")
+                what = "chart" if block.get("source") == "quote" else "image"
+                self._note(f"{block['where']}: {what} not shown: {reason or 'it could not be loaded'}")
         else:
             self.blocks[i] = new
 
     def chips(self, labels):
+        """Up to MAX_CHIPS pills. Each a label, or {label, act}: an act of the closed list (chip_act) makes it
+        tappable; any other act is dropped with a note, and the chip only shows."""
         w = self._at("chips")
         if not w:
             return self
-        labels = self._strings(labels, w, MAX_CHIPS, MAX_SHORT, "chips")
-        return self._add(w, labels and {"type": "chips", "labels": labels})
+        if isinstance(labels, dict) and ("label" in labels or "act" in labels):
+            labels = [labels]
+        elif isinstance(labels, dict):
+            labels = list(labels.values())
+        elif not isinstance(labels, (list, tuple)):
+            labels = [] if labels is None else [labels]
+        names, acts, empty = [], [], False
+        for x in labels:
+            if len(names) == MAX_CHIPS:
+                self._note(f"{w}: more than {MAX_CHIPS} chips, the rest dropped")
+                break
+            act = None
+            if isinstance(x, dict):
+                x, act = x.get("label", x.get("text")), x.get("act")
+            s = self._s(x, MAX_CHIP, w)
+            if not s:
+                empty = True
+                continue
+            if act is not None and act != "":
+                act, why = chip_act(act)
+                if why:
+                    self._note(f"{w}: chip {s!r}: not an act ({why}), it only shows; acts: {ACTS_HELP}")
+            names.append(s)
+            acts.append(act)
+        if empty:
+            self._note(f"{w}: empty chips dropped")
+        block = names and {"type": "chips", "labels": names}
+        if block and any(acts):
+            block["acts"] = acts
+        return self._add(w, block)
+
+    def chip_acts(self):
+        """The act of every chip of the card, in order (a tap names a chip by this number), None where it only shows."""
+        return [a for b in self.blocks if b["type"] == "chips" for a in (b.get("acts") or [None] * len(b["labels"]))]
 
     def divider(self):
         w = self._at("divider")
@@ -896,7 +1034,7 @@ class Card:
     FIELDS = {"title": ("text", "icon"), "text": ("text", "tone"), "heading": ("text",), "kv": ("rows",),
               "list": ("items", "numbered"), "steps": ("items",), "table": ("head", "rows", "hi", "widths"),
               "chips": ("labels",), "divider": (), "space": ("px",),
-              "image": ("url", "caption"), "chart": ("kind", "labels", "values", "title", "unit"), "photo": ("caption",)}
+              "image": ("url", "caption"), "chart": ("kind", "labels", "values", "title", "unit", "quote"), "photo": ("caption",)}
 
     @classmethod
     def from_json(cls, args):
@@ -1070,14 +1208,14 @@ class Card:
                 if b["caption"]:
                     pen.text(12, y - 4, ellipsize(b["caption"], W - 24), "body", "dim")
                     y += LINE + 2
-            elif t == "chips":
+            elif t == "chips":  # one that does something is lit (board.h has the same "tap" fill)
                 x = 12
-                for s in b["labels"]:
+                for s, act in zip(b["labels"], b.get("acts") or [None] * len(b["labels"])):
                     tw = min(text_width(s), W - 24 - 22)
                     w = tw + 22
                     if x > 12 and x + w > W - 12:
                         x, y = 12, y + 36
-                    pen.rect(x, y, w, 28, "disc", 14)
+                    pen.rect(x, y, w, 28, "tap" if act else "disc", 14)
                     pen.text(x + 11, y + 4, ellipsize(s, tw, "body", "c"), "body", "accent", "c", tw)
                     x += w + 8
                 y += 38
@@ -1177,7 +1315,7 @@ def sample_recipe():
     c.steps(["Slice the potatoes thin. Do not rinse them: the starch thickens the sauce.",
              "Warm the milk and cream with crushed garlic and nutmeg, pour over the potatoes.",
              "Bake 1 h 10 at 160 \u00b0C, until a knife slides in without resistance."])
-    c.chips(["Start 70 min timer"])
+    c.chips([{"label": "Start 70 min timer", "act": "timer:70"}])
     return c
 
 
@@ -1213,4 +1351,20 @@ def sample_notes():
     return c
 
 
-SAMPLES = {"recipe": sample_recipe, "transit": sample_transit, "notes": sample_notes}
+def sample_chips():
+    """Every kind of chip, to try them on a board: the hub's acts, the board's own, and one that only shows (no text
+    blocks: the tests' recorded LVGL line breaks are the other samples')."""
+    c = Card("Chips", id=105)
+    c.title("Tap a chip")
+    c.heading("Done by the hub")
+    c.chips([{"label": "Timer 1 min", "act": "timer:1"}, {"label": "Alarm 07:30", "act": "alarm:07:30"},
+             {"label": "Focus", "act": "pomodoro"}, {"label": "What time is it?", "act": "ask:what time is it"}])
+    c.heading("Done by the board")
+    c.chips([{"label": "Clock", "act": "open:clock"}, {"label": "Notes", "act": "open:notes"},
+             {"label": "Close", "act": "close"}])
+    c.heading("Only shows")
+    c.chips(["Just a label"])
+    return c
+
+
+SAMPLES = {"recipe": sample_recipe, "transit": sample_transit, "notes": sample_notes, "chips": sample_chips}

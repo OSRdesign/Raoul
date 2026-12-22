@@ -54,7 +54,8 @@ WHITEBOARD = (  # only where the screen can show it (a touch board)
     "that the user may want to keep looking at (a key figure, a short summary in a few lines). Build the page as you "
     "answer, not afterwards: title first, then short blocks. A picture helps when the user asks to see something (a place, an animal, a dish, a thing): find a direct https "
     "image link with WebSearch or WebFetch and put it in an image block; use a chart for numbers over time or "
-    "comparisons. Never read the page out loud. Skip the board only for greetings, thanks, a plain yes or no, a "
+    "comparisons, only with figures you found, never invented; for a crypto or stock price history give the chart a "
+    "quote and the hub fetches the prices. Never read the page out loud. Skip the board only for greetings, thanks, a plain yes or no, a "
     "one-fact answer that fits in one short sentence, confirmations of actions, and questions you ask back."
 )
 CORE2 = os.environ.get("RAOUL_BOARD") == "core2"
@@ -303,6 +304,10 @@ def main():
             shown = hub("/show", title="Thinking", body=heard[:52], mood="think")
             answer(proc, heard, who, shown.get("stops"))
             last = time.time()
+            try:
+                hub("/answered", timeout=5)  # the hub counts whether this answer used the board (no words kept)
+            except OSError:
+                pass
         except (OSError, RuntimeError, ValueError) as e:
             print("brain error:", repr(e), flush=True)
             stop(proc)
