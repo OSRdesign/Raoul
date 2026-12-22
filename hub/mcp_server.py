@@ -74,8 +74,9 @@ BOARD_EXAMPLE = {"title": "Next buses", "id": "bus12", "blocks": [
 BOARD_DESCRIPTION = (
     "Show a card on Raoul's small touch screen (320 px wide): the visual half of an answer. Say the short answer "
     "aloud in one or two sentences (with say, or as your spoken reply) and put the detail on the card; never read "
-    "the card out. Use it for what the user should read or compare: timetables, lists, steps, recipes, figures, "
-    "comparisons. Do not use it for a one-line answer. "
+    "the card out. Use it for most answers: whatever the user should read, compare or keep looking at (facts, numbers, "
+    "timetables, lists, steps, recipes, weather, news, definitions, options, advice). Skip it only for greetings, "
+    "thanks, yes/no, a one-fact answer, or confirming an action. "
     "Blocks, in screen order: title {text, icon?}, text {text, tone?}, heading {text}, kv {rows: [[key, value]]}, "
     "list {items, numbered?}, steps {items}, table {head, rows, hi?, widths?}, chips {labels}, divider {}, "
     "space {px 4..48}. Begin with a title block. tone: normal dim accent ok warn bad. hi is the index of a table "

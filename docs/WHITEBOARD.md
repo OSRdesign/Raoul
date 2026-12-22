@@ -117,7 +117,7 @@ board(title, blocks[], id?)                                  hub/mcp_server.py, 
 
 The description tells the model: a 320 px wide small touch screen, the visual half of an answer; say the short answer
 aloud (with `say`, or the brain's spoken reply) and never read the card out; use it for what is read or compared
-(timetables, lists, steps, recipes, figures, comparisons), not for a one-line answer; begin with a title block; `hi`
+(most answers: facts, figures, timetables, lists, steps, recipes, weather, news), skipped only for greetings, yes/no, one-fact answers and confirmations; begin with a title block; `hi`
 highlights a table row (the next departure); the limits (40 blocks, tables 2..4 columns and 12 rows, lists 20 items,
 steps 12, kv 8 rows, chips 4, short strings, plain ASCII / Latin-1 text, no emoji). Its worked example, also a test
 (it must make a card with no notes):

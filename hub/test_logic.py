@@ -996,7 +996,7 @@ shown = WB.Card.from_json(example) if example else None
 check("the example in its description is a whole card, nothing trimmed",
       shown is not None and shown.encode() and shown.notes == [] and len(shown.blocks) == len(example["blocks"])
       and shown.blocks[0]["type"] == "title" and any(b["type"] == "table" and b["hi"] == 0 for b in shown.blocks)
-      and all(w in desc for w in ("320 px", "say", "one-line", "40 blocks", "12 rows", "20 items", "emoji", "id")))
+      and all(w in desc for w in ("320 px", "say", "one-fact", "40 blocks", "12 rows", "20 items", "emoji", "id")))
 kept_port, kept_state = os.environ.get("RAOUL_PORT"), M.STATE
 token_dir = pathlib.Path(tempfile.mkdtemp())
 (token_dir / "token").write_text("t")
