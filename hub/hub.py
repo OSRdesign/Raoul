@@ -601,6 +601,8 @@ class Hub:
         self.muted = False
         self.volume = 1.0
         self.card_lock = threading.Lock()
+        self.board_lock = threading.Lock()  # a whiteboard card's frame, or one piece of its pictures
+        self.board_turns = {}  # whiteboard card id -> how many times it was sent: an older send's pictures stop
         self.manual = None  # the sound of a note recorded with the Rec button on the Notes page, until Stop
         self.manual_stop = threading.Event()
         self.note_until = 0.0  # after "take a note" alone: the next thing said is the note
@@ -1516,13 +1518,31 @@ class Hub:
 
     def show_card(self, card):
         """A whiteboard card on a touch board (hub/whiteboard.py, firmware_core2/src/board.h): the card ('W'), then
-        its pictures in pieces ('w'), paced as the other bulk sends are. Its notes say what it gave up to fit."""
+        its pictures in pieces ('w'), paced as the other bulk sends are, from a thread: the answer comes once the card
+        is sent. Nothing else changes: a conversation, the face and the mic go on. Its notes say what it gave up to fit."""
         frame = card.encode()
-        self.board.send("W", frame)
-        for piece in card.image_chunks():
-            time.sleep(0.03)
-            self.board.send("w", piece)
+        pieces = list(card.image_chunks())
+        with self.board_lock:  # a replaced card's pictures stop before its successor goes out
+            turn = self.board_turns[card.id] = self.board_turns.get(card.id, 0) + 1
+            self.board.send("W", frame)
+        if pieces:
+            threading.Thread(target=self.send_pictures, args=(card.id, turn, pieces), daemon=True).start()
+        print(f"board card {card.id} \"{ascii_text(card.header)}\": {len(frame)} bytes, {len(pieces)} picture pieces, "
+              f"{len(card.notes)} notes {time.strftime('%H:%M:%S')}", flush=True)
         return {"id": card.id, "bytes": len(frame), "notes": list(card.notes)}
+
+    def send_pictures(self, cid, turn, pieces):
+        """A whiteboard card's pictures, piece by piece; they stop if a card with the same id is sent meanwhile (its
+        pieces would land in the new card) or the board goes away."""
+        for piece in pieces:
+            time.sleep(0.03)
+            with self.board_lock:
+                if self.board_turns.get(cid) != turn:
+                    return
+                try:
+                    self.board.send("w", piece)
+                except RuntimeError:
+                    return
 
     def overview(self):
         """"volume, timer end, timer label", then a row per session and per agent under it: depth, state, name,

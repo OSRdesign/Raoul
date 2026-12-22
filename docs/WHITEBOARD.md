@@ -106,16 +106,40 @@ position; fewer degrees of freedom means every card looks like it belongs.
 ## The `board` tool (what the brain sees)
 
 ```
-board(title, blocks[], speak?)
-  Show a card on Raoul's screen for details the user should read: tables, lists, steps, figures.
-  Say the short answer aloud with `say`; do not read the card out. 320 px wide, small screen: keep it to what
-  matters, short lines, at most 12 table rows, 4 columns, 20 list items, 40 blocks in all.
-  blocks: [{ "type": "text", "text": "...", "tone": "dim" }, { "type": "table", "head": [...], "rows": [[...]], "hi": 0 }, ...]
+board(title, blocks[], id?)                                  hub/mcp_server.py, BOARD_DESCRIPTION
+  title   the card's name (header bar, history list)
+  id      integer or word; the same id as an earlier card replaces it (refreshed bus times)
+  blocks  at most 40, each {type, ...}, the fields of Card.from_json:
+          title {text, icon?}   text {text, tone?}   heading {text}   kv {rows: [[key, value]]}
+          list {items, numbered?}   steps {items}   table {head, rows, hi?, widths?}   chips {labels}
+          divider {}   space {px}          tone: normal dim accent ok warn bad      (no image block)
 ```
 
-The hub validates against the same limits (clamps strings, drops unknown block types, trims rows) and answers the tool
-with what it changed, so the model learns the limits from its own mistakes. `images` arrive as hub-side files or generated
-charts only; never a URL the model supplies (no fetching on its say-so).
+The description tells the model: a 320 px wide small touch screen, the visual half of an answer; say the short answer
+aloud (with `say`, or the brain's spoken reply) and never read the card out; use it for what is read or compared
+(timetables, lists, steps, recipes, figures, comparisons), not for a one-line answer; begin with a title block; `hi`
+highlights a table row (the next departure); the limits (40 blocks, tables 2..4 columns and 12 rows, lists 20 items,
+steps 12, kv 8 rows, chips 4, short strings, plain ASCII / Latin-1 text, no emoji). Its worked example, also a test
+(it must make a card with no notes):
+
+```json
+{"title":"Next buses","id":"bus12","blocks":[{"type":"title","text":"Line 12 to Harbour"},
+ {"type":"text","text":"From Maple Street, stop B","tone":"dim"},
+ {"type":"table","head":["Leaves","In","To"],"rows":[["14:32","4 min","Harbour"],["14:47","19 min","Harbour"],
+  ["15:02","34 min","Old Mill"]],"hi":0}]}
+```
+
+The call is `POST /board {"card": {...}}` with the hub's token, like `/say` and `/show`. The hub validates against the
+same limits (clamps strings, drops unknown block types, trims rows) and the tool answers `shown`, or
+`shown (trimmed: ...)` with the hub's notes, so the model learns the limits from its own mistakes. A hub whose board has
+no touch screen answers 400 and the tool says "this Raoul has no whiteboard screen; say the answer instead". The hub
+answers once the `W` frame is sent; pictures follow from a thread, and stop if a card with the same id replaces it.
+A card interrupts nothing in the hub: a conversation, the face and the mic go on.
+
+Only the touch board's brain (`RAOUL_BOARD=core2`) is allowed `mcp__raoul__board` and told when to use it; the other
+one has it denied. The tool gives the model nothing to run, fetch or open: no URL and no file path in the schema, image
+blocks from the model are dropped, an `icon` that is not a plain symbol name is left out, and every string is clamped.
+Images arrive as hub-side files or generated charts only; never a URL the model supplies (no fetching on its say-so).
 
 ## Toolbox API (`hub/whiteboard.py`)
 

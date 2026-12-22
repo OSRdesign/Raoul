@@ -654,6 +654,36 @@ check("what he remembers is in a file, not on the command line",
       "likes tea" in system.read_text(encoding="utf-8") and not any("likes tea" in a for a in ran[0]))
 check("and only its owner reads it", os.name == "nt" or system.stat().st_mode & 0o077 == 0)
 
+
+def brain_on(board):
+    """The brain's command line and prompt on a hub with this RAOUL_BOARD (None: the first board, no touch screen)."""
+    kept = {k: os.environ.pop(k, None) for k in ("RAOUL_BOARD", "RAOUL_SESSIONS")}
+    if board:
+        os.environ["RAOUL_BOARD"] = board
+    brain.subprocess.Popen, ran[:] = (lambda argv, **k: ran.append(argv)), []
+    try:
+        brain.start()
+    finally:
+        brain.subprocess.Popen = popen
+        os.environ.pop("RAOUL_BOARD", None)
+        os.environ.update({k: v for k, v in kept.items() if v is not None})
+    flag = lambda f: ran[0][ran[0].index(f) + 1]
+    return (flag("--tools"), flag("--allowedTools").split(","), flag("--disallowedTools").split(","),
+            pathlib.Path(flag("--system-prompt-file")).read_text(encoding="utf-8"))
+
+
+tools2, allowed2, denied2, prompt2 = brain_on("core2")
+tools1, allowed1, denied1, prompt1 = brain_on(None)
+check("the touch board's brain may put a page on the whiteboard; still no shell and no file tools",
+      tools2 == "WebSearch,WebFetch" and allowed2 == ["WebSearch", "WebFetch", "mcp__raoul__show", "mcp__raoul__ask",
+                                                      "mcp__raoul__board"]
+      and "mcp__raoul__board" not in denied2 and {"mcp__raoul__say", "mcp__raoul__listen"} <= set(denied2)
+      and "board tool" in prompt2 and "summary" in prompt2)
+check("the board without a touch screen gets no whiteboard: not allowed, denied, not in its prompt",
+      tools1 == "WebSearch,WebFetch" and allowed1 == ["WebSearch", "WebFetch", "mcp__raoul__see", "mcp__raoul__show",
+                                                      "mcp__raoul__ask"]
+      and "mcp__raoul__board" in denied1 and "board tool" not in prompt1)
+
 posted, replies = [], [{"stops": 5, "stopped": False}, {"stops": 6, "stopped": True}]
 
 
@@ -877,17 +907,37 @@ check("/board: a sample is one 'W' frame, the card's own bytes",
       [k for k, _ in dh.board.sent] == ["W"] and dh.board.sent[0][1] == WB.sample_transit().encode()
       and r == {"id": 102, "bytes": len(dh.board.sent[0][1]), "notes": []})
 dh.board.sent.clear()
+n_pieces = -(-300 * 160 * 2 // (4096 - 11))
 began = time.time()
 r = call("/board", sample="picture")
+answered = time.time() - began
+while len(dh.board.sent) < n_pieces + 1 and time.time() - began < 10:
+    time.sleep(0.01)
 sent, took = list(dh.board.sent), time.time() - began
 pieces = [(struct.unpack_from("<HBII", d), d[11:]) for k, d in sent[1:] if k == "w"]
 offsets = [head[3] for head, _ in pieces]
 check("/board: a picture follows its card, in pieces of 4 KB at most, in order, about 30 ms apart",
       sent[0][0] == "W" and WB.Card.decode(sent[0][1]).blocks[2]["type"] == "image" and len(pieces) == len(sent) - 1
-      and len(pieces) == -(-300 * 160 * 2 // (4096 - 11)) and all(len(d) <= 4096 for _, d in sent[1:])
+      and len(pieces) == n_pieces and all(len(d) <= 4096 for _, d in sent[1:])
       and all(head[:3] == (r["id"], 0, 300 * 160 * 2) for head, _ in pieces)
       and offsets == [sum(len(p) for _, p in pieces[:i]) for i in range(len(pieces))]
       and sum(len(p) for _, p in pieces) == 300 * 160 * 2 and took >= 0.025 * len(pieces))
+check("/board: the answer does not wait for the pictures", answered < 0.015 * n_pieces)
+# the same id again while the pictures still go: the old ones stop, the new card's come whole and in order
+old, new = H.picture_card(), H.picture_card()
+new.pixels[0] = bytes(reversed(new.pixels[0]))
+dh.board.sent.clear()
+dh.show_card(old)
+dh.show_card(new)
+began = time.time()
+while len(dh.board.sent) < n_pieces + 2 and time.time() - began < 10:
+    time.sleep(0.01)
+time.sleep(0.2)
+kinds = [k for k, _ in dh.board.sent]
+second = kinds.index("W", 1) if kinds.count("W") == 2 else None
+check("/board: a card replaced while its pictures go: only the new card's pieces follow it",
+      second is not None and [d for k, d in dh.board.sent[second + 1:]] == list(new.image_chunks())
+      and len(kinds) - second - 1 == n_pieces)
 dh.board.sent.clear()
 r = call("/board", card={"title": "Shopping", "id": 7, "blocks": [{"type": "list", "items": ["eggs", "milk"]},
                                                                   {"type": "image", "w": 9}]})
@@ -915,6 +965,71 @@ H.CORE2 = True
 check("/board: 400 for an unknown sample, no card, a card not an object, a board without a screen; nothing sent",
       codes == [400] * 5 and not dh.board.sent)
 check("/board: the token is needed", board_refused(token="wrong", sample="recipe") == 403 and not dh.board.sent)
+# a card while the mic is in a conversation: the conversation, the face and the mic are left alone
+dh.talking.set()
+dh.follow_until, dh.override = time.time() + 20, None
+kept_follow = dh.follow_until
+dh.board.sent.clear()
+call("/board", card={"title": "Mid-talk", "blocks": [{"type": "text", "text": "hello"}]})
+check("/board: a card during a conversation sends only the card, and the conversation goes on",
+      [k for k, _ in dh.board.sent] == ["W"] and dh.talking.is_set() and dh.follow_until == kept_follow
+      and dh.override is None)
+dh.talking.clear()
+dh.follow_until = 0
+# the brain's board tool (mcp_server.py): its schema is whiteboard.Card.from_json's, its call goes to POST /board
+os.environ.setdefault("RAOUL_CHANNEL", "0")  # importing it must not look for a channel
+import mcp_server as M
+tool = next((t for t in M.TOOLS if t["name"] == "board"), None)
+schema = tool and tool["inputSchema"]
+item = schema and schema["properties"]["blocks"]["items"]
+check("the board tool is listed: title and blocks required, at most 40 blocks, an id to replace a card",
+      tool is not None and schema["required"] == ["title", "blocks"] and set(schema["properties"]) == {"title", "id", "blocks"}
+      and schema["properties"]["blocks"]["maxItems"] == WB.MAX_BLOCKS and item["required"] == ["type"]
+      and item["properties"]["tone"]["enum"] == list(WB.TONES))
+check("its block fields are exactly those Card.from_json reads, and no image block",
+      tool is not None and set(item["properties"]["type"]["enum"]) == set(WB.Card.FIELDS)
+      and set(item["properties"]) == {"type"} | {f for fs in WB.Card.FIELDS.values() for f in fs}
+      and "image" not in item["properties"]["type"]["enum"])
+desc = tool["description"] if tool else ""
+example = json.loads(desc.split("Example: ", 1)[1]) if "Example: " in desc else None
+shown = WB.Card.from_json(example) if example else None
+check("the example in its description is a whole card, nothing trimmed",
+      shown is not None and shown.encode() and shown.notes == [] and len(shown.blocks) == len(example["blocks"])
+      and shown.blocks[0]["type"] == "title" and any(b["type"] == "table" and b["hi"] == 0 for b in shown.blocks)
+      and all(w in desc for w in ("320 px", "say", "one-line", "40 blocks", "12 rows", "20 items", "emoji", "id")))
+kept_port, kept_state = os.environ.get("RAOUL_PORT"), M.STATE
+token_dir = pathlib.Path(tempfile.mkdtemp())
+(token_dir / "token").write_text("t")
+os.environ["RAOUL_PORT"], M.STATE = str(server.server_port), token_dir
+try:
+    dh.board.sent.clear()
+    said = M.call("board", example)[0]["text"]
+    first = WB.Card.decode(dh.board.sent[0][1]) if dh.board.sent else None
+    dh.board.sent.clear()
+    again = M.call("board", example)[0]["text"]
+    second_card = WB.Card.decode(dh.board.sent[0][1]) if dh.board.sent else None
+    check("board tool: the card goes to POST /board, 'shown'; the same id again replaces it",
+          said == again == "shown" and first is not None and first.header == example["title"]
+          and second_card is not None and second_card.id == first.id)
+    dh.board.sent.clear()
+    said = M.call("board", {"title": "Long", "blocks": [{"type": "title", "text": "Long", "icon": "../../secret"},
+                                                         {"type": "list", "items": [str(i) for i in range(25)]},
+                                                         {"type": "image", "url": "http://example.com/x.png"}]})[0]["text"]
+    sent_card = WB.Card.decode(dh.board.sent[0][1]) if dh.board.sent else None
+    check("board tool: what the hub trimmed is said back; an icon that is a path and an image are left out",
+          said.startswith("shown (trimmed: ") and "more than 20" in said and "icon" in said and "image" in said
+          and sent_card is not None and sent_card.blocks[0]["icon"] == "" and len(sent_card.blocks[1]["items"]) == 20
+          and len(sent_card.blocks) == 2)
+    H.CORE2 = False
+    dh.board.sent.clear()
+    said = M.call("board", example)[0]["text"]
+    check("board tool: a Raoul without a whiteboard says so, nothing sent", said == M.NO_BOARD and not dh.board.sent)
+finally:
+    H.CORE2 = True
+    M.STATE = kept_state
+    os.environ.pop("RAOUL_PORT", None)
+    if kept_port is not None:
+        os.environ["RAOUL_PORT"] = kept_port
 server.shutdown()
 H.CORE2 = False
 kept_volume, kept_bright = tb.volume, tb.brightness
