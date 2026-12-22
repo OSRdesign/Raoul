@@ -311,7 +311,7 @@ const APPFN={
    if(!S.notes.length)b.append(el('<div class="dim" style="text-align:center;margin-top:30px">No notes yet.<br>Say "take a note…" or tap Rec.</div>'));
    const f=el(`<button class="btn d fab" style="left:50%;right:auto;transform:translateX(-50%);width:150px;height:38px;font-size:13px;bottom:8px;position:absolute"><i style="width:8px;height:8px;border-radius:50%;background:var(--red)"></i> Rec</button>`);f.onclick=()=>noteRec();w.append(b,f);return w}
   w.append(b);return w},
- weather(){const w=el('<div class="appin"></div>');w.append(el(header('Lyon','<span class="dim" style="font-size:12px;font-weight:400">Rain</span>')));
+ weather(){const w=el('<div class="appin"></div>');w.append(el(header('Springfield','<span class="dim" style="font-size:12px;font-weight:400">Rain</span>')));
   const b=el('<div class="body" style="padding:0 12px 10px"></div>');
   const ic=k=>({sun:`<span style="color:var(--yel)">${I.sun}</span>`,cloud:'<span style="color:#c0c8d8"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 18a4 4 0 0 1-.5-8A6 6 0 0 1 18 9.5 4.3 4.3 0 0 1 17.5 18z"/></svg></span>',rain:'<span style="color:#7aaaff"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 14a4 4 0 0 1-.5-8A6 6 0 0 1 18 5.5 4.3 4.3 0 0 1 17.5 14z"/><path d="M8 17l-1 3M12 17l-1 3M16 17l-1 3" stroke="currentColor" stroke-width="2"/></svg></span>'}[k]);
   b.append(el(`<div style="display:flex;align-items:center;gap:12px;margin:2px 0 8px"><span style="width:36px;height:36px;display:block">${ic('rain')}</span><div><div class="big" style="font-size:32px">7°</div><div class="dim" style="font-size:10px">Feels 5° · wind 12 km/h</div></div></div>`));
