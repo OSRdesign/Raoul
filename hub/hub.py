@@ -838,6 +838,11 @@ class Hub:
             timer = threading.Timer(LATE_SECONDS, self.still_waiting, (sid,))
             timer.daemon = True
             timer.start()
+        if name == "Stop" and CORE2 and self.board.connected.is_set():
+            try:  # a touch board sees the session finish before its face says done: the envelope comes first
+                self.send_overview()
+            except RuntimeError:
+                pass
         self.render()
 
     history = {}  # id -> (folder, when, the last things said), in memory only
@@ -1499,7 +1504,8 @@ class Hub:
             self.card_lock.release()
 
     def overview(self):
-        """"volume, timer end, timer label", then a row per session and per agent under it. Times are local."""
+        """"volume, timer end, timer label", then a row per session and per agent under it: depth, state, name,
+        activity, since, and the session's colour number (on its agents too). Times are local."""
         local = lambda t: int(t + time.localtime(t).tm_gmtoff) if t else 0
         lang = getattr(self.voice, "lang", "en")
         fit = lambda s, most: screen_text(on_screen(" ".join(str(s).split()), lang))[:most]
@@ -1508,6 +1514,7 @@ class Hub:
                  f"{fit(upcoming[1], 24) if upcoming else ''}"]
         listed = []
         with self.state_lock:
+            self.colour_sessions()
             busy = lambda w: w["state"] not in ("idle", "done")
             for sid, w in sorted(self.work.items(), key=lambda kv: (kv[1]["state"] != "ask", not busy(kv[1]), -kv[1]["at"])):
                 agents = w.get("agents", {})
@@ -1517,13 +1524,29 @@ class Hub:
                 if agents:
                     what = f"{len(agents)} agent{'s' if len(agents) > 1 else ''} - {what}"
                 since = (w["since"] or w["at"]) if busy(w) else w["at"]
-                lines.append(f"0\t{w['state']}\t{fit(w['name'], 24)}\t{fit(what, 44)}\t{local(since)}")
+                lines.append(f"0\t{w['state']}\t{fit(w['name'], 24)}\t{fit(what, 44)}\t{local(since)}\t{w['hue']}")
                 listed.append(sid)
                 for kind, brief, at in agents.values():
-                    lines.append(f"1\tagents\t{fit(kind.split(':')[-1], 14)}\t{fit(brief, 30)}\t{local(at)}")
+                    lines.append(f"1\tagents\t{fit(kind.split(':')[-1], 14)}\t{fit(brief, 30)}\t{local(at)}\t{w['hue']}")
                     listed.append(sid)
         self.listed = listed[:16]
         return "\n".join(lines[:17])
+
+    def colour_sessions(self):
+        """Each session keeps one number for its whole life, the lowest no other session has: the touch board's face
+        shows it as a colour (number % 6) and knows the session by it. Called with state_lock held."""
+        taken = {w["hue"] for w in self.work.values() if "hue" in w}
+        for w in self.work.values():
+            if "hue" not in w:
+                w["hue"] = next(n for n in range(len(self.work) + 1) if n not in taken)
+                taken.add(w["hue"])
+
+    def send_overview(self):
+        """The sessions and agents to a touch board, when they have changed."""
+        msg = self.overview()
+        if msg != self.shown:
+            self.board.send("O", msg.encode()[:4000])
+            self.shown = msg
 
     def show_mic(self):
         """The quick settings of a touch board show the mic: "m", 1 when it is off, sent when that changes."""
@@ -1539,10 +1562,7 @@ class Hub:
             self.timed = now
             self.board.send("N", struct.pack("<I", int(now + time.localtime(now).tm_gmtoff)))
         self.show_mic()
-        msg = self.overview()
-        if msg != self.shown:
-            self.board.send("O", msg.encode()[:4000])
-            self.shown = msg
+        self.send_overview()
         if self.house or self.weather:
             lang = getattr(self.voice, "lang", "en")
             fit = lambda s, most: screen_text(on_screen(" ".join(str(s).split()), lang))[:most]

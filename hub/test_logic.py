@@ -778,6 +778,34 @@ check("an agent is listed under its session", len(table) == 3 and table[1].split
       and table[2].split("\t")[:4] == ["1", "agents", "Explore", "survey screens"] and tb.listed == ["s1", "s1"])
 ev("SubagentStop", agent_id="a1", agent_type="Explore")
 check("a finished agent is gone", len(tb.overview().split("\n")) == 2)
+# the touch board's face: a colour number per session, kept for its life, carried by its agents, given again once free
+ev2 = lambda sid, name, **more: tb.event({"session_id": sid, "cwd": "/x/" + sid, "hook_event_name": name, **more})
+ev2("s2", "UserPromptSubmit")
+ev2("s2", "SubagentStart", agent_id="a2", agent_type="Plan")
+rows_of = lambda depth: [r.split("\t") for r in tb.overview().split("\n")[1:] if r.startswith(depth + "\t")]
+colours = lambda: {r[2]: r[5] for r in rows_of("0")}
+check("each session has its own colour number, and its agents carry it",
+      colours() == {"radar": "0", "s2": "1"} and [r[5] for r in rows_of("1")] == ["1"])
+import re
+check("the colour comes after the time: an older board still reads the time",
+      all(re.fullmatch(r"\d+\t\d+", r.split("\t", 4)[4]) for r in tb.overview().split("\n")[1:]))
+ev2("s2", "PreToolUse", tool_name="Read", tool_input={"file_path": "a.py"})
+ev("SessionEnd")
+ev2("s3", "UserPromptSubmit")
+check("a colour stays with its session, and a freed one is given again", colours() == {"s2": "1", "s3": "0"})
+# a session that finishes: a touch board gets the rows (its envelope) before the face that says done
+H.CORE2 = True
+ob = FakeBoard()
+oh = Hub(ob, voice)
+oh.save_settings = lambda: None
+oh.ask, oh.choice, oh.muted, oh.override, oh.follow_until = None, None, False, None, 0
+oh.event({"session_id": "f1", "cwd": "/x/radar", "hook_event_name": "UserPromptSubmit"})
+del ob.sent[:]
+oh.event({"session_id": "f1", "cwd": "/x/radar", "hook_event_name": "Stop"})
+order = [k for k, _ in ob.sent if k in ("O", "F")]
+check("touch board: a finished session reaches the rows before the face says done",
+      order[:2] == ["O", "F"] and "\tdone\t" in dict(ob.sent)["O"].decode() and ob.faces()[-1].startswith("done:"))
+H.CORE2 = False
 kept_volume, kept_bright = tb.volume, tb.brightness
 tb.save_settings = lambda: None  # not the user's own settings file
 tb.screen_command("volume 60")
