@@ -1062,6 +1062,9 @@ nb.sent.clear()
 voice.text = " "
 nh.recorded(b"\0\0" * 32000)
 check("a recording with no words says so", [d for k, d in nb.sent if k == "D" and d[1:7] == b"notet/"][-1].endswith(b"1(no words)"))
+# the whiteboard's toolbox: cards, their bytes, their previews (test_whiteboard.py runs alone too)
+import test_whiteboard
+test_whiteboard.run(check)
 print("FAILED:" if failures else "all passed", failures or "")
 hub.quit.set()
 sys.exit(1 if failures else 0)

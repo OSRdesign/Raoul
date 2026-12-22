@@ -1,6 +1,7 @@
 """Control the hub:  hubctl.py start | quit | status | screen | link | approve on|off
     hubctl.py character [NAME] [--core2]    who is on the screen; without a name, lists them
     hubctl.py demo [swarm|stop] [--core2]   made-up sessions on a touch board's rows, to try its swarm
+    hubctl.py board preview recipe|transit|notes [out.png]   draw a sample whiteboard card here, no hub needed
     hubctl.py server HOST    use the hub installed on that machine (an ssh host), see deploy/install-server.sh
     hubctl.py server --off   run the hub on this PC again"""
 import json, os, pathlib, signal, socket, subprocess, sys, time, urllib.request
@@ -125,6 +126,17 @@ if __name__ == "__main__":
         print("running" if running() else "stopped")
     elif cmd == "quit" and REMOTE:
         quit_remote()
+    elif cmd == "board" and sys.argv[2:3] == ["preview"]:  # drawn on this PC: works with the hub stopped
+        import whiteboard
+        name = sys.argv[3] if len(sys.argv) > 3 else "recipe"
+        if name not in whiteboard.SAMPLES:
+            sys.exit(f"no sample {name!r}: {' | '.join(whiteboard.SAMPLES)}")
+        out = pathlib.Path(sys.argv[4] if len(sys.argv) > 4 else HERE / f"board-{name}.png").resolve()
+        card = whiteboard.SAMPLES[name]()
+        card.preview_sheet(out)
+        print(out, f"({len(card.encode())} bytes, {len(card.scrolls())} screens)")
+        for note in card.notes:
+            print("  note:", note)
     elif not running():
         print("stopped")
     elif cmd == "quit":
