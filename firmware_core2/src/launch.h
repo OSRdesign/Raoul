@@ -8,6 +8,7 @@
 static void uiTurnTo(int page);
 static bool uiNight();
 static uint32_t clockChip(char *out, size_t n, int width, uint32_t *dot);  // clock.h: what the chip says, its colour, a dot's
+static bool boardUnseen();  // board.h: a card came that was not seen
 
 static const int LAUNCH_PAGES = 2, LAUNCH_ICONS = 4;  // apps per page, in one row
 static const int CARD_X = 12, CARD_Y = 22, CARD_W = 104, CARD_H = 110, MASCOT_PX = 64;
@@ -16,7 +17,7 @@ static const int ICON_Y = 152, ICON_PX = 44, CELL_X = 8, CELL_W = 76;    // the 
 static const int DOTS_Y = 141;                                           // the page dots, between the card and the apps
 static const uint32_t CARD_BG = 0x181C24, CARD_PRESSED = 0x2C323E;
 
-enum { APP_NOTES, APP_CLOCK, APP_WEATHER, APP_HOME, APP_CLAUDE, APP_SETTINGS, APP_COUNT };
+enum { APP_NOTES, APP_CLOCK, APP_WEATHER, APP_HOME, APP_CLAUDE, APP_SETTINGS, APP_BOARD, APP_COUNT };
 struct LaunchApp { const char *en, *fr; uint32_t top, bottom; int page; };  // page -1: the hub shows it
 static const LaunchApp LAUNCH_APPS[APP_COUNT] = {
     {"Notes", "Notes", 0xFF7878, 0xDC3246, PAGE_NOTES},
@@ -25,6 +26,7 @@ static const LaunchApp LAUNCH_APPS[APP_COUNT] = {
     {"Home", "Maison", 0xFFAF46, 0xF06E28, PAGE_HOME},
     {"Claude", "Claude", 0xEE9870, 0xC05C3E, PAGE_SESSIONS},
     {"Settings", "Réglages", 0xA0A5B4, 0x5A5E6C, PAGE_SETTINGS},
+    {"Board", "Tableau", 0x4CC9B0, 0x1F8A78, PAGE_BOARD},  // the whiteboard cards kept (board.h)
 };
 
 static int launchAt = 0;  // the page of the home on screen
@@ -32,6 +34,7 @@ static lv_obj_t *launchGroup[LAUNCH_PAGES], *launchDot[LAUNCH_PAGES], *faceDot, 
 static uint32_t cardLitUntil = 0;  // a tap on the card lights it a moment (launchMascot puts it back)
 static lv_obj_t *homeMicOn, *homeMicOff;  // the card's mic: dim, or crossed out in light red when the hub's is off
 static lv_obj_t *homeCard, *homeMascot, *homeMood, *homeClock, *homeDate, *chipText, *chipBell, *chipDot, *notesBadge, *notesBadgeText, *gestureBar;
+static lv_obj_t *boardDot;  // on the Board icon: a card came that was not seen
 
 // LVGL keeps the pointers: the points are static. The icons are 44 px, their middle at 22.
 static const lv_point_t SUN_RAYS[4][2] = {{{22, 9}, {22, 35}}, {{9, 22}, {35, 22}}, {{13, 13}, {31, 31}}, {{31, 13}, {13, 31}}};
@@ -67,6 +70,15 @@ static void appIcon(lv_obj_t *parent, int i, int cx) {
     panel(sq, c - 6, c - 6, 12, 12, white, 6);
   } else if (i == APP_CLAUDE) {
     for (auto &r : CLAUDE_RAYS) glyphLine(sq, r, white);
+  } else if (i == APP_BOARD) {  // a board on its stand, two lines written on it
+    lv_obj_t *frame = panel(sq, c - 14, c - 13, 28, 20, white, 3);
+    lv_obj_set_style_bg_opa(frame, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(frame, 2, 0);
+    lv_obj_set_style_border_color(frame, lv_color_hex(white), 0);
+    panel(sq, c - 9, c - 7, 18, 2, white, 1);
+    panel(sq, c - 9, c - 2, 11, 2, white, 1);
+    panel(sq, c - 1, c + 7, 2, 6, white, 1);
+    panel(sq, c - 7, c + 12, 14, 2, white, 1);
   } else {
     words(sq, &font24, white, 0, (ICON_PX - lv_font_get_line_height(&font24)) / 2, ICON_PX,
           i == APP_HOME ? LV_SYMBOL_HOME : LV_SYMBOL_SETTINGS, LV_TEXT_ALIGN_CENTER);
@@ -100,6 +112,9 @@ static void launchBegin() {
   notesBadge = panel(g, bx, ICON_Y - 5, 22, 18, 0xFF5F5F, 9);
   notesBadgeText = words(notesBadge, &font14, 0xFFFFFF, 0, (18 - lv_font_get_line_height(&font14)) / 2, 22, "", LV_TEXT_ALIGN_CENTER);
   show(notesBadge, false);
+  int cx = CELL_X + APP_BOARD % LAUNCH_ICONS * CELL_W + CELL_W / 2;  // an unseen card, on the corner of its icon
+  boardDot = panel(launchGroup[APP_BOARD / LAUNCH_ICONS], cx + ICON_PX / 2 - 8, ICON_Y - 4, 12, 12, 0xFF5F5F, 6);
+  show(boardDot, false);
   for (auto &d : launchDot) d = panel(p, 150, DOTS_Y, 5, 5, 0x464C5A, 3);
   faceDot = panel(p, 150, DOTS_Y, 5, 5, 0xDE7C5A, 3);  // the Face, one swipe to the right: never current
   lv_obj_set_style_bg_opa(faceDot, LV_OPA_70, 0);
@@ -139,6 +154,7 @@ static void drawLaunch() {
     }
   }
   for (int i = 0; i < APP_COUNT; i++) say(appName[i], uiFrench ? LAUNCH_APPS[i].fr : LAUNCH_APPS[i].en);
+  reveal(boardDot, boardUnseen());
   if (launchAt) return;
 
   char hm[48] = "--:--", date[48] = "";

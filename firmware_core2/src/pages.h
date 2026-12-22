@@ -14,11 +14,12 @@ enum Page { PAGE_FACE, PAGE_CLOCK, PAGE_SESSIONS, PAGE_HOME,
             PAGE_NOTES,   // voice notes kept on the SD card
             PAGE_LAUNCH,  // the home: Raoul, the time and the apps (launch.h)
             PAGE_ALARMS,  // the Clock app: alarms, timers, a stopwatch (clock.h)
+            PAGE_BOARD,   // the Board app: the whiteboard cards kept (board.h)
 #endif
             PAGE_SETTINGS, PAGES };
 // G_HOME, G_BACK and G_SHADE are swipes that start at an edge of the screen; G_DRAG, a finger still moving over the
-// quick settings, the ring's knob or one of the Clock app's wheels; G_DROP, the finger on a wheel lifted, with how
-// fast it went along it (Freenove board only)
+// quick settings, the ring's knob, one of the Clock app's wheels or a whiteboard card; G_DROP, the finger on a wheel
+// or a card lifted, with how fast it went along it (Freenove board only)
 enum Gesture : uint8_t { G_TAP, G_LONG, G_LEFT, G_RIGHT, G_UP, G_DOWN, G_HOME, G_BACK, G_SHADE, G_DRAG, G_DROP };
 struct Touched { uint8_t kind; int16_t x, y, x0, y0, v; };  // x0, y0: where a swipe started; v: px/s along the wheel (G_DROP)
 
@@ -50,15 +51,20 @@ static volatile bool shadeOpen = false;  // the quick settings are down (shade.h
 static bool uiShadeUp() { return shadeOpen; }
 static volatile bool clockRinging = false;  // an alarm or a timer rings (clock.h): over everything, every touch is its own
 static bool uiRingUp() { return clockRinging; }
+static volatile bool boardOpen = false;  // a whiteboard card is up (board.h): over the page, every touch is its own
+static bool uiBoardUp() { return boardOpen; }
 #else
 static bool uiShadeUp() { return false; }
 static bool uiRingUp() { return false; }
+static bool uiBoardUp() { return false; }
 #endif
 
 static bool uiMuted = false;  // the hub's mic is off, as it last said (frame 'm'): marked on the face (and the home)
 
 static bool sceneUp();
-static bool uiTalkPage() { return !sceneUp() && !uiShadeUp() && !uiRingUp() && (uiPage == PAGE_FACE || uiPage == PAGE_CLOCK); }
+static bool uiTalkPage() {
+  return !sceneUp() && !uiShadeUp() && !uiRingUp() && !uiBoardUp() && (uiPage == PAGE_FACE || uiPage == PAGE_CLOCK);
+}
 
 // ---- what the hub tells
 struct Row { uint8_t depth; char state[10], name[28], act[52]; uint32_t since; int8_t hue; };  // hue: the session's colour number, -1 from an older hub
@@ -356,6 +362,7 @@ static void timeText(char *hm, char *date, size_t n) {
 #include "launch.h"
 #include "shade.h"
 #include "clock.h"
+#include "board.h"
 #endif
 
 static void pagesBegin() {
@@ -507,6 +514,7 @@ static void pagesBegin() {
   wifiUsb = words(statusBox, &font14, 0x8C94A5, 0, 2, 24, "");
 #ifdef RAOUL_FNK
   launchBegin();
+  boardBegin();  // its card over every page, under the quick settings
   shadeBegin();  // over every page, under the question and the scenes
   clockBegin();  // the alarms from the store; the ring, over everything
   notesScan();
@@ -569,7 +577,7 @@ static bool uiNight() {
 // the page shown when nothing happens, at night: dim, red, without the signal and the battery
 static bool uiNightClock() {
 #ifdef RAOUL_FNK
-  return uiPage == PAGE_LAUNCH && !shadeOpen && uiNight();
+  return uiPage == PAGE_LAUNCH && !shadeOpen && !boardOpen && uiNight();  // a card stays readable, as the quick settings
 #else
   return uiPage == PAGE_CLOCK && uiNight();
 #endif
@@ -579,6 +587,7 @@ static void tapped(const Touched &t) {
 #ifdef RAOUL_FNK
   if (uiPage == PAGE_LAUNCH) return launchTapped(t);
   if (uiPage == PAGE_ALARMS) return clockTapped(t);
+  if (uiPage == PAGE_BOARD) return boardListTapped(t);
   if (uiPage == PAGE_FACE) return;  // nothing to touch there (the face has the glass as its button)
 #endif
   if (uiPage == PAGE_CLOCK && *weather && t.y >= 140 && t.y < 172) return uiSend("forecast 1");  // the weather line
@@ -709,6 +718,11 @@ static void gestures() {
 #ifdef RAOUL_FNK
     if (shadeOpen) {  // the quick settings are down: the touch is theirs
       shadeTouched(t);
+      if (t.kind != G_DRAG) uiLight();
+      continue;
+    }
+    if (boardOpen) {  // a card is up: the touch is its own
+      boardTouched(t);
       if (t.kind != G_DRAG) uiLight();
       continue;
     }
@@ -929,7 +943,7 @@ static void drawHome() {
 }
 
 static void drawStatus(bool hidden) {
-  show(statusBox, !hidden);
+  show(statusBox, !hidden && !uiBoardUp());  // a card's header has their place
 #ifdef RAOUL_FNK
   show(gestureBar, !hidden);
 #endif
@@ -949,6 +963,7 @@ static void pagesTick(bool hidden) {
   gestures();
 #ifdef RAOUL_FNK
   clockTick();  // the alarms, the timers and the ring do not wait for the page
+  boardTick();  // a card's scroll
 #endif
   if (sceneUp() && millis() > sceneUntil) sceneHide();
 #ifdef RAOUL_FNK
@@ -985,6 +1000,7 @@ static void pagesTick(bool hidden) {
   else if (uiPage == PAGE_NOTES) drawNotes();
   else if (uiPage == PAGE_LAUNCH) drawLaunch();
   else if (uiPage == PAGE_ALARMS) drawClockApp();
+  else if (uiPage == PAGE_BOARD) drawBoardList();
 #endif
   else if (uiPage == PAGE_HOME) {
     for (int i = 0; i < saidCount; i++) say(said[i].label, uiFrench ? said[i].fr : said[i].en);

@@ -3,7 +3,9 @@
 //   to host:   H hello, A mic audio (16 kHz s16 mono), B button (1 down, 0 up), I jpeg (always empty), X screenshot
 //   from host: P speaker audio, Q stop speaking, F face ("state\ttitle\ttext\ttop\tseconds\tdots"),
 //              G photo preview (u32 offset + RGB565), L led rgb, S snap, ? hello, X screenshot,
-//              m the mic is off (1) or on (0), for the Freenove board's quick settings
+//              m the mic is off (1) or on (0), for the Freenove board's quick settings,
+//              W a whiteboard card ("RB" then its version; anything else is the Wi-Fi set up over USB),
+//              w a piece of one of its pictures (the cards: Freenove board only, board.h)
 // The "button" is a finger anywhere on the screen or on the three circles under it.
 // Mic and speaker share a pin: Raoul cannot hear while it speaks, and sends silence meanwhile.
 #include <Arduino.h>
@@ -22,7 +24,7 @@ static const int RATE = 16000;
 static const int MIC_SAMPLES = 320;  // 20 ms
 static const uint8_t VOLUME = 160;   // of 255
 static const uint32_t HANGOVER = 400;  // ms of quiet before the mic comes back
-static const size_t MAX_IN = 8192;
+static const size_t MAX_IN = 16384 + 16;  // a whiteboard card is 16 KB at most
 static const size_t RING = 256 * 1024;
 
 static uint32_t played = 0, junk = 0;
@@ -186,7 +188,7 @@ static void pollButton() {
       int dx = x - x0, dy = y - y0;
       uiGesture(abs(dx) > abs(dy) ? (dx < 0 ? G_LEFT : G_RIGHT) : (dy < 0 ? G_UP : G_DOWN), x, y, fx, fy);
     } else if (!held) {
-      if (uiPage == PAGE_FACE && !uiShadeUp() && !uiRingUp()) {  // a click: cancel, or half of the double-click that mutes
+      if (uiPage == PAGE_FACE && !uiShadeUp() && !uiRingUp() && !uiBoardUp()) {  // a click: cancel, or half of the double-click that mutes
         uint8_t b = 1;
         sendFrame('B', &b, 1);
         b = 0;
@@ -200,7 +202,9 @@ static void pollButton() {
 #ifdef RAOUL_FNK
     if (!slideKnown && (abs(x - x0) > SLIDE_SLOP || abs(y - y0) > SLIDE_SLOP)) {  // which way it set off decides, once
       slideKnown = true;
-      uint8_t wheel = uiEdge(fx, fy) || uiShadeUp() || uiRingUp() ? 0 : clockSlideAt(x0, y0, x - x0, y - y0);
+      uint8_t wheel = uiEdge(fx, fy) || uiShadeUp() || uiRingUp() ? 0
+                      : uiBoardUp() ? boardSlideAt(x - x0, y - y0)  // a card up drags up and down, as an upright wheel
+                                    : clockSlideAt(x0, y0, x - x0, y - y0);
       sliding = wheel != 0, slideUpright = wheel == 2;
     }
     if (sliding) {
@@ -421,7 +425,18 @@ static void handle(char type, uint8_t *buf, uint32_t len, int from) {
     case 'L': break;  // the hub's LED colour: no LED on this board
     case 'S': sendFrame('I', nullptr, 0); break;  // no camera
     case 'X': sendFrame('X', (const uint8_t *)uiShadow(), SCREEN_W * SCREEN_H * 2); break;
-    case 'W': if (from == 1) linkProvision((char *)buf); break;
+    case 'W':  // a whiteboard card begins "RB" and its version, a byte no Wi-Fi name begins with after them
+      if (len >= 3 && buf[0] == 'R' && buf[1] == 'B' && buf[2] < ' ') {
+#ifdef RAOUL_FNK
+        boardCard(buf, len);
+#endif
+      } else if (from == 1) {
+        linkProvision((char *)buf);
+      }
+      break;
+#ifdef RAOUL_FNK
+    case 'w': boardPicture(buf, len); break;
+#endif
     case 'K': if (from == 1) cryptoCheck(buf, len); break;
     case '?': {
       char s[600];
@@ -445,6 +460,8 @@ static void handle(char type, uint8_t *buf, uint32_t len, int from) {
       if (noteDirty) notesScan();
       n += sdOk ? snprintf(s + n, sizeof(s) - n, " sd=%u sdl=%d snd=%s ico=%s notes=%d/%d", (unsigned)sdMB, sdLines, sounds, icons, noteCount, noteNew)
                 : snprintf(s + n, sizeof(s) - n, " sd=none");
+      n = constrain(n, 0, (int)sizeof(s) - 1);
+      n += boardStatus(s + n, sizeof(s) - n);  // the whiteboard's cards, and the LVGL pool
       n = constrain(n, 0, (int)sizeof(s) - 1);
 #endif
       sendFrame('H', (const uint8_t *)s, n, from);

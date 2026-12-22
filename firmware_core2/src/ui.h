@@ -582,7 +582,7 @@ static void uiTick() {
   }
   uiBattery();
   bool photo = !strcmp(look->state, "photo");
-  show(batteryText, !uiAsking && !photo && !uiNightClock());
+  show(batteryText, !uiAsking && !photo && !uiNightClock() && !uiBoardUp());  // a card's header has its place
   reveal(faceMute, uiMuted);
   pagesTick(uiAsking || photo);
   if (uiPage == PAGE_CLOCK) {  // the mascot keeps him company, small
