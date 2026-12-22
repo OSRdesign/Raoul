@@ -143,12 +143,24 @@ static void pollButton() {
   static int x0 = 0, y0 = 0;
   static uint32_t since = 0;
   static bool talking = false, moved = false, held = false;
+#ifdef RAOUL_FNK
+  // A finger that sets off sideways over the Clock app's minutes slides them: followed at every poll (20 ms), never
+  // a tap; on lifting, how fast it went (from the last 80 ms it was on the glass) lets them glide on.
+  static const int SLIDE_SLOP = 10, SLIDE_SAMPLES = 8;
+  static bool slideKnown = false, sliding = false;
+  static int slideX = -1, slideN = 0;
+  static int16_t slideAt[SLIDE_SAMPLES];
+  static uint32_t slideWhen[SLIDE_SAMPLES];
+#endif
   if (stable >= 2) {  // 40 ms debounce
     down = now;
     stable = 0;
     if (down) {
       x0 = x, y0 = y, since = millis();
       talking = moved = held = false;
+#ifdef RAOUL_FNK
+      slideKnown = sliding = false, slideX = -1, slideN = 0;
+#endif
       uiActive = since;
       if (uiDark) {  // the first touch only wakes the screen
         uiGesture(G_TAP, -1, -1);
@@ -158,6 +170,17 @@ static void pollButton() {
     } else if (talking) {
       uint8_t b = 0;
       sendFrame('B', &b, 1);
+#ifdef RAOUL_FNK
+    } else if (sliding) {
+      int v = 0, last = (slideN - 1) % SLIDE_SAMPLES;
+      for (int k = slideN - 1; k >= 0 && k > slideN - 1 - SLIDE_SAMPLES; k--) {  // the oldest sample at most 80 ms old
+        int i = k % SLIDE_SAMPLES;
+        uint32_t dt = slideWhen[last] - slideWhen[i];
+        if (dt > 80) break;
+        if (dt >= 20) v = (slideAt[last] - slideAt[i]) * 1000 / (int)dt;
+      }
+      uiGesture(G_DROP, x, y, x0, y0, v);
+#endif
     } else if (moved) {
       int dx = x - x0, dy = y - y0;
       uiGesture(abs(dx) > abs(dy) ? (dx < 0 ? G_LEFT : G_RIGHT) : (dy < 0 ? G_UP : G_DOWN), x, y, fx, fy);
@@ -174,9 +197,22 @@ static void pollButton() {
   if (down && !talking) {
     moved |= abs(x - x0) > 30 || abs(y - y0) > 30;
 #ifdef RAOUL_FNK
+    if (!slideKnown && (abs(x - x0) > SLIDE_SLOP || abs(y - y0) > SLIDE_SLOP)) {  // which way it set off decides, once
+      slideKnown = true;
+      sliding = abs(x - x0) > abs(y - y0) && !uiEdge(fx, fy) && !uiShadeUp() && !uiRingUp() && clockSlideAt(x0, y0);
+    }
+    if (sliding) {
+      moved = true;  // never a tap, nor held
+      if (now) {
+        slideAt[slideN % SLIDE_SAMPLES] = x, slideWhen[slideN % SLIDE_SAMPLES] = millis();
+        slideN++;
+      }
+      if (x != slideX && uxQueueMessagesWaiting(touchQueue) < 4) slideX = x, uiGesture(G_DRAG, x, y, x0, y0);
+    }
     static uint32_t dragged = 0;  // on the quick settings and the ring's knob a moving finger is followed, a few times a second
     static int dragX = -1;
-    if (moved && (uiShadeUp() || uiRingUp()) && x != dragX && millis() - dragged >= 50 && uxQueueMessagesWaiting(touchQueue) < 3)
+    if (!sliding && moved && (uiShadeUp() || uiRingUp()) && x != dragX && millis() - dragged >= 50 &&
+        uxQueueMessagesWaiting(touchQueue) < 3)
       dragged = millis(), dragX = x, uiGesture(G_DRAG, x, y, fx, fy);
 #endif
     bool talk = uiTalkPage();

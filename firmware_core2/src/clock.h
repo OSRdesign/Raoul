@@ -9,7 +9,8 @@
 //     at the volume set, for 5 minutes at most, then the home says it was missed. Snooze 9 min, or the knob slid to
 //     the end of its track, ends it; a tap anywhere else does nothing.
 // The page is built when it shows and emptied when it is left; the ring is built once, at the start, and kept hidden.
-// Every touch comes as a gesture (pages.h); where each one counts is noted while drawing (clockHit).
+// Every touch comes as a gesture (pages.h); where each one counts is noted while drawing (clockHit). The timer's
+// minutes alone follow a moving finger (G_DRAG, G_DROP: clockSlide) and move on their own a while after (pickerTick).
 // Included by pages.h (Freenove only), after the helpers it draws with.
 #pragma once
 
@@ -30,7 +31,7 @@ static int alarmCount = 0;
 struct BoardTimer { bool used, paused, snooze; uint32_t total, end, left; char label[12]; };  // ms; end: millis() when due
 static const int MAX_TIMERS = 4, USER_TIMERS = 3;  // three started here: a snooze can always have the fourth
 static BoardTimer boardTimers[MAX_TIMERS];
-static const int TIMER_MIN = 1, TIMER_MAX = 120;  // minutes, every one of them: tap a neighbour for one, swipe sideways for five
+static const int TIMER_MIN = 1, TIMER_MAX = 120;  // minutes, every one of them: tap a neighbour for one, or slide the row
 static const int HUB_ENTRY = 9;  // in the Timer list, the hub's timer, beside the board's slots 0..3
 static uint32_t hubDueSeen = 0, hubTotal = 0;  // the hub tells only when its timer ends: its length counts from then
 
@@ -395,8 +396,11 @@ static void alertTouched(const Touched &t) {
   }
 }
 
-// ---- once per loop: the alarms (once a second), the timers, the ring, the stopwatch on screen
+static void pickerTick();
+
+// ---- once per loop: the alarms (once a second), the timers, the ring, the stopwatch on screen, the minutes moving
 static void clockTick() {
+  pickerTick();
   uint32_t now = uiNow();
   if (timerDue != hubDueSeen) hubDueSeen = timerDue, hubTotal = now && timerDue > now ? timerDue - now : 0;
   static uint32_t checked = 0;
@@ -536,25 +540,170 @@ static void editorBuild(lv_obj_t *p) {
   clockButton(e, 240, 192, 72, 40, LAV, LAV_DARK, &font14, uiFrench ? "OK" : "Done", CA_DONE);
 }
 
-// how many minutes: the value in the middle, two either side to tap; Start under it
+// ---- the minutes of a new timer, a wheel lying on its side. pickPos is where it stands, in minutes, between whole
+// ones while it moves: the one at pickPos is in the big circle in the middle, the next ones 64 and 106 px either side.
+// A finger sliding sideways over it (G_DRAG, every 20 ms) moves it, one minute per PICK_PX, left for more; let go, it
+// glides on as fast as the finger went and eases out onto a whole minute (pickTo). A tap on a neighbour slides it by
+// one. Seven circles are made with the page and moved, never made again while it moves.
+static const int PICK_CY = 92, PICK_SLOTS = 7;
+static const int PICK_BOX_X = RAIL_W, PICK_BOX_Y = PICK_CY - 46, PICK_BOX_W = SCREEN_W - RAIL_W, PICK_BOX_H = 92;
+static const float PICK_PX = 34;          // px of finger per minute
+static const float PICK_FOLLOW_MS = 30;   // under the finger: how closely it catches up with each 20 ms sample
+static const float PICK_GLIDE_S = 0.2f;   // let go: it goes on for as far as the finger would in this time
+static const float PICK_VMAX = 80;        // minutes per second, at most
+static const uint32_t PICK_SNAP_MS = 180, PICK_STEP_MS = 150, PICK_SWIPE_MS = 260, PICK_GLIDE_MIN = 250, PICK_GLIDE_MAX = 700;
+enum : uint8_t { PK_STILL, PK_HELD, PK_EASE };
+static struct { lv_obj_t *dot, *num; int value, size; uint8_t font, mix, opa; } pickSlot[PICK_SLOTS];
+static uint8_t pickMode = PK_STILL;
+static float pickPos = 5, pickAim = 5, pickFrom = 5, pickDrawn = -1000, pickGrabPos = 5;
+static int pickTo = 5, pickGrabX = 0, pickGrabX0 = -1, pickGrabY0 = -1;
+static uint32_t pickT0 = 0, pickMs = 0, pickHeld = 0, pickTicked = 0;
+static volatile bool pickLive = false;  // the circles are on screen: the touch task may start a slide over them
+
+// where a sideways finger slides the minutes (asked by the touch task, main.cpp): the row of circles, not the rail
+static bool clockSlideAt(int x, int y) {
+  return pickLive && uiPage == PAGE_ALARMS && x >= PICK_BOX_X + 4 && y >= PICK_BOX_Y && y < PICK_BOX_Y + PICK_BOX_H;
+}
+
+static int pickRound(float pos) { return constrain((int)floorf(pos + 0.5f), TIMER_MIN, TIMER_MAX); }
+
+// past either end the wheel gives a little, and no more than half a minute
+static float pickSoft(float raw) {
+  if (raw < TIMER_MIN) return TIMER_MIN - 0.5f * (TIMER_MIN - raw) / (TIMER_MIN - raw + 1);
+  if (raw > TIMER_MAX) return TIMER_MAX + 0.5f * (raw - TIMER_MAX) / (raw - TIMER_MAX + 1);
+  return raw;
+}
+
+static void pickEase(int to, uint32_t ms) {
+  pickFrom = pickPos;
+  pickTo = constrain(to, TIMER_MIN, TIMER_MAX);
+  pickT0 = millis(), pickMs = max(ms, (uint32_t)1);
+  pickMode = PK_EASE;
+}
+
+// let go at v minutes a second: where it lands is decided now, and an ease-out that starts as fast as the finger went
+// (a cubic's start is 3x its mean speed) takes it there
+static void pickRelease(float v) {
+  v = constrain(v, -PICK_VMAX, PICK_VMAX);
+  int to = pickRound(pickAim + v * PICK_GLIDE_S);
+  float d = fabsf(to - pickPos);
+  if (fabsf(v) < 3 || d < 0.01f) return pickEase(to, PICK_SNAP_MS);
+  pickEase(to, constrain((uint32_t)(3000 * d / fabsf(v)), PICK_GLIDE_MIN, PICK_GLIDE_MAX));
+}
+
+static void pickStep(int by, uint32_t ms) {  // a tap on a neighbour, or a swipe from outside the row
+  pickEase((pickMode == PK_EASE ? pickTo : pickRound(pickPos)) + by, ms);
+}
+
+// where the wheel will stop: what Start starts, and what the page keeps when it is left
+static void pickSettle() {
+  timerPick = pickMode == PK_EASE ? pickTo : pickRound(pickPos);
+  pickPos = pickAim = timerPick;
+  pickMode = PK_STILL;
+}
+
+// a G_DRAG or G_DROP from the touch task: the finger came down at x0, y0 and is now at x
+static void clockSlide(const Touched &t) {
+  if (!pickLive || editing >= 0 || clockTab != 1) return;
+  if (t.kind == G_DRAG && (pickMode != PK_HELD || t.x0 != pickGrabX0 || t.y0 != pickGrabY0)) {  // caught: from where it is
+    pickMode = PK_HELD;
+    pickGrabPos = pickPos, pickGrabX = t.x, pickGrabX0 = t.x0, pickGrabY0 = t.y0;
+  }
+  if (pickMode != PK_HELD) return;
+  pickAim = pickSoft(pickGrabPos - (t.x - pickGrabX) / PICK_PX);
+  pickHeld = millis();
+  if (t.kind == G_DROP) pickRelease(-t.v / PICK_PX);
+}
+
+// lays the seven circles out for pickPos: the size, the colour and the font grow towards the middle
+static void pickerDraw() {
+  if (fabsf(pickPos - pickDrawn) < 0.002f) return;
+  pickDrawn = pickPos;
+  bool used[PICK_SLOTS] = {};
+  int first = (int)floorf(pickPos) - 2;
+  static const lv_font_t *const FONTS[3] = {&font14, &font24, &font48};
+  char b[8];
+  for (int i = first; i <= first + 5; i++) {
+    float d = i - pickPos, a = fabsf(d);
+    if (i < TIMER_MIN || i > TIMER_MAX || a >= 3) continue;
+    int s = ((i % PICK_SLOTS) + PICK_SLOTS) % PICK_SLOTS;  // a minute keeps its circle while it is on screen
+    used[s] = true;
+    auto &c = pickSlot[s];
+    float off = a <= 1 ? 64 * a : a <= 2 ? 64 + 42 * (a - 1) : 106 + 34 * (a - 2);
+    float mid = a < 1 ? 1 - a : 0;  // 1 in the middle, 0 from a neighbour out
+    int size = a < 1 ? (int)(80 - 44 * a + 0.5f) : a < 2 ? 36 : (int)(36 - 8 * (a - 2) + 0.5f);
+    int x = BODY_CX - PICK_BOX_X + (int)lroundf(d < 0 ? -off : off) - size / 2, y = PICK_CY - PICK_BOX_Y - size / 2;
+    uint8_t font = mid > 0.65f ? 2 : mid > 0.3f ? 1 : 0, mix = (uint8_t)(mid * 255 + 0.5f);
+    lv_opa_t opa = a <= 2 ? LV_OPA_COVER : (lv_opa_t)(255 * (3 - a));
+    if (c.value != i) {
+      c.value = i;
+      snprintf(b, sizeof(b), "%d", i);
+      lv_label_set_text(c.num, b);
+    }
+    if (c.font != font) c.font = font, lv_obj_set_style_text_font(c.num, FONTS[font], 0);
+    if (c.mix != mix) {
+      c.mix = mix;
+      lv_obj_set_style_bg_color(c.dot, lv_color_mix(lv_color_hex(0x44464F), lv_color_hex(0x34363F), mix), 0);
+      lv_obj_set_style_text_color(c.num, lv_color_mix(lv_color_hex(0xFFFFFF), lv_color_hex(CK_DIM), mix), 0);
+    }
+    if (c.opa != opa) {
+      c.opa = opa;
+      lv_obj_set_style_bg_opa(c.dot, opa, 0);
+      lv_obj_set_style_text_opa(c.num, opa, 0);
+    }
+    if (c.size != size) {
+      c.size = size;
+      lv_obj_set_size(c.dot, size, size);
+      lv_obj_set_style_radius(c.dot, size / 2, 0);
+    }
+    lv_obj_set_pos(c.dot, x, y);  // unchanged, LVGL does nothing
+    int lh = lv_font_get_line_height(FONTS[font]);  // the number centred, and raised over "min" in the middle
+    lv_obj_set_pos(c.num, 0, (int)lroundf((1 - mid) * (size - lh) / 2 + mid * 2));
+    lv_obj_set_size(c.num, size, lh);
+    show(c.dot, true);
+  }
+  for (int s = 0; s < PICK_SLOTS; s++)
+    if (!used[s]) show(pickSlot[s].dot, false);
+}
+
+// every loop while the picker shows: the wheel follows the finger, or eases out to where it stops
+static void pickerTick() {
+  uint32_t now = millis(), dt = now - pickTicked;
+  pickTicked = now;
+  if (!pickLive || uiPage != PAGE_ALARMS) return;
+  if (pickMode == PK_HELD) {
+    if (!uiFinger && now - pickHeld > 200) pickRelease(0);  // its G_DROP never came (a scene, the ring took it)
+    else pickPos += (pickAim - pickPos) * min(1.0f, dt / (dt + PICK_FOLLOW_MS));
+  }
+  if (pickMode == PK_EASE) {
+    float u = min(1.0f, (now - pickT0) / (float)pickMs), e = 1 - (1 - u) * (1 - u) * (1 - u);
+    pickPos = pickFrom + (pickTo - pickFrom) * e;
+    if (u >= 1) pickPos = pickAim = pickTo, pickMode = PK_STILL;
+  }
+  timerPick = pickRound(pickPos);
+  pickerDraw();
+}
+
+// how many minutes: the wheel, and Start under it
 static void pickerBuild(lv_obj_t *p) {
   ckTitle(p, "Timer", "Minuteur");
-  const int cy = 92;
+  if (pickMode == PK_STILL) pickPos = pickAim = timerPick;
+  lv_obj_t *box = panel(p, PICK_BOX_X, PICK_BOX_Y, PICK_BOX_W, PICK_BOX_H, 0, 0);  // the circles go under the rail
+  lv_obj_set_style_bg_opa(box, LV_OPA_TRANSP, 0);
+  for (auto &c : pickSlot) {
+    c.dot = panel(box, 0, 0, 36, 36, 0x34363F, 18);
+    c.num = words(c.dot, &font14, CK_DIM, 0, 0, 36, "", LV_TEXT_ALIGN_CENTER);
+    lv_label_set_long_mode(c.num, LV_LABEL_LONG_CLIP);
+    c.value = -1, c.size = 36, c.font = 0, c.mix = 0, c.opa = LV_OPA_COVER;
+    show(c.dot, false);
+  }
   static const int8_t STEP[4] = {-2, -1, 1, 2};
   static const int16_t DX[4] = {-106, -64, 64, 106};
-  char b[16];
-  for (int k = 0; k < 4; k++) {
-    int i = timerPick + STEP[k], x = BODY_CX + DX[k];
-    if (i < TIMER_MIN || i > TIMER_MAX) continue;
-    lv_obj_t *c = panel(p, x - 18, cy - 18, 36, 36, 0x34363F, 18);
-    snprintf(b, sizeof(b), "%d", i);
-    words(c, &font14, CK_DIM, 0, (36 - lv_font_get_line_height(&font14)) / 2, 36, b, LV_TEXT_ALIGN_CENTER);
-    clockHit(x - 21, cy - 30, 42, 60, CA_PICK, STEP[k]);
-  }
-  lv_obj_t *big = panel(p, BODY_CX - 40, cy - 40, 80, 80, 0x44464F, 40);
-  snprintf(b, sizeof(b), "%d", timerPick);
-  words(big, &font48, 0xFFFFFF, 0, 2, 80, b, LV_TEXT_ALIGN_CENTER);
-  words(big, &font14, CK_DIM, 0, 54, 80, "min", LV_TEXT_ALIGN_CENTER);
+  for (int k = 0; k < 4; k++) clockHit(BODY_CX + DX[k] - 21, PICK_CY - 30, 42, 60, CA_PICK, STEP[k]);
+  words(p, &font14, CK_DIM, BODY_CX - 40, PICK_CY - 40 + 54, 80, "min", LV_TEXT_ALIGN_CENTER);
+  pickLive = true;
+  pickDrawn = -1000;
+  pickerDraw();
   if (userTimers() < USER_TIMERS)
     clockButton(p, BODY_CX - 60, 150, 120, 40, 0xECE2D2, 0x1E1C24, &font16, uiFrench ? "Démarrer" : "Start", CA_START);
   else
@@ -666,11 +815,13 @@ static uint32_t clockShape() {
 
 static void clockBuild() {
   lv_obj_t *p = pageBox[PAGE_ALARMS];
+  pickLive = false;
   lv_obj_clean(p);
   clockHitCount = 0;
   watchText = nullptr;
   for (auto &v : timerView) v = TimerRowView();
   if (editing >= alarmCount) editing = -1;
+  if (editing >= 0 || clockTab != 1 || !pickerShown()) pickSettle();  // the minutes keep moving only if they are drawn again
   clockBuilt = true;
   clockShaped = clockShape();
   if (editing >= 0) return editorBuild(p);
@@ -738,6 +889,7 @@ static void clockAct(uint8_t act, int arg) {
       timerPick = constrain(timerPick + arg, TIMER_MIN, TIMER_MAX);
       break;
     case CA_START:
+      pickSettle();  // still gliding: where it will stop
       if (userTimers() < USER_TIMERS) timerStart((uint32_t)timerPick * 60000u, "", false), timerPicking = false, timerAt = 0;
       break;
     case CA_ADD_TIMER:
@@ -772,6 +924,7 @@ static void clockTapped(const Touched &t) {
   for (int i = clockHitCount - 1; i >= 0; i--) {  // the last drawn is on top
     const ClockHit &h = clockHits[i];
     if (t.x < h.x || t.x >= h.x + h.w || t.y < h.y || t.y >= h.y + h.h) continue;
+    if (h.act == CA_PICK) return pickStep(h.arg, PICK_STEP_MS);  // the wheel slides there: nothing is built again
     clockAct(h.act, h.arg);
     clockBuilt = false;
     drawClockApp();
@@ -779,14 +932,10 @@ static void clockTapped(const Touched &t) {
   }
 }
 
-// sideways over the minutes: five at a time, left for more
+// sideways on the picker but not over the row (the row itself slides, clockSlide): five at a time, left for more
 static void clockSwipe(int dir) {
-  int e[MAX_TIMERS + 1];
-  if (editing >= 0 || clockTab != 1 || !pickerShown()) return;
-  (void)e;
-  timerPick = constrain(timerPick + dir * 5, TIMER_MIN, TIMER_MAX);
-  clockBuilt = false;
-  drawClockApp();
+  if (editing >= 0 || clockTab != 1 || !pickLive) return;
+  pickStep(dir * 5, PICK_SWIPE_MS);
 }
 
 static void clockScroll(int by) {  // up and down over a list longer than the screen
@@ -815,12 +964,15 @@ static void clockEnter() {
   *missedText = 0;  // seen
   editing = -1;
   timerPicking = false;
+  pickSettle();
   clockBuilt = false;
 }
 
 static void clockLeave() {
   editorClose();
   timerPicking = false;
+  pickLive = false;
+  pickSettle();
   for (int i = 0; i < alarmCount; i++) alarms[i].missed = false;
   lv_obj_clean(pageBox[PAGE_ALARMS]);  // nothing kept while away
   clockHitCount = 0;

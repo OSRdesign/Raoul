@@ -17,9 +17,10 @@ enum Page { PAGE_FACE, PAGE_CLOCK, PAGE_SESSIONS, PAGE_HOME,
 #endif
             PAGE_SETTINGS, PAGES };
 // G_HOME, G_BACK and G_SHADE are swipes that start at an edge of the screen; G_DRAG, a finger still moving over the
-// quick settings (Freenove board only)
-enum Gesture : uint8_t { G_TAP, G_LONG, G_LEFT, G_RIGHT, G_UP, G_DOWN, G_HOME, G_BACK, G_SHADE, G_DRAG };
-struct Touched { uint8_t kind; int16_t x, y, x0, y0; };  // x0, y0: where a swipe started
+// quick settings, the ring's knob or the Clock app's minutes; G_DROP, the finger on those minutes lifted, with how
+// fast it went sideways (Freenove board only)
+enum Gesture : uint8_t { G_TAP, G_LONG, G_LEFT, G_RIGHT, G_UP, G_DOWN, G_HOME, G_BACK, G_SHADE, G_DRAG, G_DROP };
+struct Touched { uint8_t kind; int16_t x, y, x0, y0, v; };  // x0, y0: where a swipe started; v: px/s sideways (G_DROP)
 
 static volatile uint8_t uiPage = PAGE_FACE;
 static volatile bool uiDark = false, uiFinger = false;
@@ -34,13 +35,13 @@ static bool uiEdge(int x, int y) { return x >= 0 && y >= 0 && (y < EDGE_TOP || y
 #endif
 
 // called from the touch task; x0, y0 is where the finger came down, for a swipe
-static void uiGesture(uint8_t kind, int x, int y, int x0 = -1, int y0 = -1) {
+static void uiGesture(uint8_t kind, int x, int y, int x0 = -1, int y0 = -1, int v = 0) {
 #ifdef RAOUL_FNK
   if (kind == G_UP && y0 >= EDGE_BOTTOM) kind = G_HOME;
   else if (kind == G_DOWN && y0 >= 0 && y0 < EDGE_TOP) kind = G_SHADE;
   else if (kind == G_RIGHT && x0 >= 0 && x0 < EDGE_LEFT) kind = G_BACK;
 #endif
-  Touched t = {kind, (int16_t)x, (int16_t)y, (int16_t)x0, (int16_t)y0};
+  Touched t = {kind, (int16_t)x, (int16_t)y, (int16_t)x0, (int16_t)y0, (int16_t)constrain(v, -30000, 30000)};
   xQueueSend(touchQueue, &t, 0);
 }
 
@@ -623,7 +624,11 @@ static void gestures() {
       if (t.kind != G_DRAG) uiLight();
       continue;
     }
-    if (t.kind == G_DRAG) continue;  // the shade went up under a moving finger
+    if (t.kind == G_DRAG || t.kind == G_DROP) {  // the Clock app's minutes under a sideways finger
+      if (uiPage == PAGE_ALARMS) clockSlide(t);  // else the shade went up under a moving finger, or the page changed
+      if (t.kind == G_DROP) uiLight();
+      continue;
+    }
 #endif
     if (picking && t.kind == G_UP) pickAt = min(pickAt + 4, max(pickCount - PICK_ROWS, 0));
     else if (picking && t.kind == G_DOWN) pickAt = max(pickAt - 4, 0);
