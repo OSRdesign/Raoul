@@ -109,8 +109,8 @@ static void leftText(uint32_t ms, char *out, size_t n) {  // what is left of a t
   else snprintf(out, n, "%u:%02u", (unsigned)(s / 60), (unsigned)(s % 60));
 }
 
-static void watchFormat(uint32_t ms, char *out, size_t n) {  // "02:13.45", then "1:02:13" past an hour
-  if (ms < 3600000) snprintf(out, n, "%02u:%02u.%02u", (unsigned)(ms / 60000), (unsigned)(ms / 1000 % 60), (unsigned)(ms / 10 % 100));
+static void watchFormat(uint32_t ms, char *out, size_t n) {  // "02:13", then "1:02:13" past an hour
+  if (ms < 3600000) snprintf(out, n, "%02u:%02u", (unsigned)(ms / 60000), (unsigned)(ms / 1000 % 60));
   else snprintf(out, n, "%u:%02u:%02u", (unsigned)(ms / 3600000), (unsigned)(ms / 60000 % 60), (unsigned)(ms / 1000 % 60));
 }
 
@@ -436,10 +436,10 @@ static void clockTick() {
     }
   }
   if (clockRinging) alertTick();
-  static uint32_t watchDrawn = 0;
-  if (watch.run && watchText && uiPage == PAGE_ALARMS && millis() - watchDrawn >= 100) {
-    watchDrawn = millis();
-    uiActive = watchDrawn;  // a stopwatch being watched keeps the page, as a note being heard does
+  static uint32_t watchDrawn = UINT32_MAX;  // the whole second last shown: redrawn only when it changes
+  if (watch.run && watchText && uiPage == PAGE_ALARMS && watchNow() / 1000 != watchDrawn) {
+    watchDrawn = watchNow() / 1000;
+    uiActive = millis();  // a stopwatch being watched keeps the page, as a note being heard does
     char b[16];
     watchFormat(watchNow(), b, sizeof(b));
     say(watchText, b);
