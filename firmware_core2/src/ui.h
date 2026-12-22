@@ -314,6 +314,10 @@ static void uiAsk(char *msg, uint32_t len) {
   M5.Display.setBrightness(40 + uiBright * 215 / 100);  // awake, to be read
 }
 
+#ifdef RAOUL_FNK
+#include "swarm.h"
+#endif
+
 static void uiBegin() {
   accentsBegin();
   monoBegin();
@@ -338,6 +342,9 @@ static void uiBegin() {
   lv_obj_t *scr = lv_scr_act();
   lv_obj_set_style_bg_color(scr, lv_color_hex(0x07090D), 0);
   lv_obj_clear_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+#ifdef RAOUL_FNK
+  swarmBegin(scr);  // the sessions' minis, behind him
+#endif
 
   ringObj = lv_arc_create(scr);
   lv_obj_set_size(ringObj, 150, 150);
@@ -349,6 +356,9 @@ static void uiBegin() {
 
   mascot = lv_img_create(scr);
   lv_obj_align(mascot, LV_ALIGN_TOP_MID, 0, 25);
+#ifdef RAOUL_FNK
+  swarmFront(scr);  // their envelopes, in front of him
+#endif
 
   topText = label(scr, &font14, 0x969EAC, 4, 140);
   lv_label_set_long_mode(topText, LV_LABEL_LONG_DOT);
@@ -445,22 +455,37 @@ static void uiFace(char *msg) {
   static const char *const CALLS[] = {"listen", "turn", "speak", "ask", "approve", "photo", "look", "wave"};
   bool calls = !strncmp(part[0], "card_", 5);
   for (auto c : CALLS) calls |= !strcmp(part[0], c);
+#ifdef RAOUL_FNK
+  bool held = swarmHolds(calls);  // a session's envelope keeps his frames and words to its end; a call ends it (swarm.h)
+#else
+  const bool held = false;
+#endif
   if (calls) uiAttention();
   uiLight();
   if (changed) {
     stateSince = millis();
-    loadAnim(look->anim);
-    if (!strcmp(look->state, "party") || (!strcmp(look->state, "done") && !(charFlags & CHAR_NO_CONFETTI))) confetti();
+    if (!held) loadAnim(look->anim);
+    if (!held && (!strcmp(look->state, "party") || (!strcmp(look->state, "done") && !(charFlags & CHAR_NO_CONFETTI)))) confetti();
   }
   bool photo = !strcmp(look->state, "photo");
   lv_obj_t *hide[] = {mascot, ringObj, titleText, bodyText};
   for (auto o : hide) photo ? lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN) : lv_obj_clear_flag(o, LV_OBJ_FLAG_HIDDEN);
   photo ? lv_obj_clear_flag(frameBox, LV_OBJ_FLAG_HIDDEN) : lv_obj_add_flag(frameBox, LV_OBJ_FLAG_HIDDEN);
   if (photo) lv_label_set_text(photoCap, part[1]);
-  lv_label_set_text(titleText, part[1]);
-  lv_obj_set_style_text_color(titleText, lv_color_hex(look->color), 0);
-  lv_label_set_text(bodyText, part[2]);
+#ifdef RAOUL_FNK
+  if (held) swarmWords(part[1], part[2], look->color);
+  else
+#endif
+  {
+    lv_label_set_text(titleText, part[1]);
+    lv_obj_set_style_text_color(titleText, lv_color_hex(look->color), 0);
+    lv_label_set_text(bodyText, part[2]);
+  }
+#ifdef RAOUL_FNK
+  swarmTop(part[3]);  // the counts of sessions and agents have his top line while there are any
+#else
   lv_label_set_text(topText, part[3]);
+#endif
   if (!strncmp(part[0], "card_", 5)) {
     lv_obj_add_flag(mascot, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(ringObj, LV_OBJ_FLAG_HIDDEN);
@@ -522,6 +547,10 @@ static void uiTick() {
   } else {
     frame = (t / (look->ms * charPace / 100)) % 8;
   }
+#ifdef RAOUL_FNK
+  swarmTick(now);  // the sessions round him, their envelopes
+  swarmPose(now, &frame);  // while he opens one, his frames are the sequence's
+#endif
   if (frame != shownFrame) {
     shownFrame = frame;
     lv_img_set_src(mascot, &frames[frame]);

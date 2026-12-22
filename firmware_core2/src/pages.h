@@ -61,7 +61,7 @@ static bool sceneUp();
 static bool uiTalkPage() { return !sceneUp() && !uiShadeUp() && !uiRingUp() && (uiPage == PAGE_FACE || uiPage == PAGE_CLOCK); }
 
 // ---- what the hub tells
-struct Row { uint8_t depth; char state[10], name[28], act[52]; uint32_t since; };
+struct Row { uint8_t depth; char state[10], name[28], act[52]; uint32_t since; int8_t hue; };  // hue: the session's colour number, -1 from an older hub
 static const int MAX_ROWS = 16, SHOWN_ROWS = 7;
 static Row rows[MAX_ROWS];
 static int rowCount = 0, scrolled = 0, uiVolume = 100;
@@ -86,7 +86,12 @@ static char *field(char *&p, char sep) {
   return start;
 }
 
-// "volume\ttimer end\ttimer label", then one line per row: "depth\tstate\tname\tactivity\tsince"
+#ifdef RAOUL_FNK
+static void swarmRows();  // the minis round the big character take the new rows (swarm.h)
+#endif
+
+// "volume\ttimer end\ttimer label", then one line per row: "depth\tstate\tname\tactivity\tsince\tcolour"
+// (colour: the session's number, on its agents too; older hubs leave it out)
 static void uiOverview(char *msg) {
   char *p = msg, *head = field(p, '\n');
   uiVolume = atoi(field(head, '\t'));
@@ -99,9 +104,13 @@ static void uiOverview(char *msg) {
     strlcpy(r.state, field(line, '\t'), sizeof(r.state));
     strlcpy(r.name, field(line, '\t'), sizeof(r.name));
     strlcpy(r.act, field(line, '\t'), sizeof(r.act));
-    r.since = strtoul(line, nullptr, 10);
+    r.since = strtoul(field(line, '\t'), nullptr, 10);
+    r.hue = *line ? constrain(atoi(line), 0, 99) : -1;
   }
   if (scrolled >= rowCount) scrolled = 0;
+#ifdef RAOUL_FNK
+  swarmRows();
+#endif
 }
 
 // "weather", then one line per tile of the house: "kind\tname\tstate" (t: switch, b: button, s: sensor)
