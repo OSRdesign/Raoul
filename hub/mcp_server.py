@@ -95,7 +95,7 @@ BOARD_DESCRIPTION = (
     "Pictures: at most 3 per card (1 or 2 is better), and none when the page works without one. image url "
     "is a direct https link to a JPEG, PNG, WebP or GIF file, not a web page, ideally from a site that allows "
     "hotlinking such as upload.wikimedia.org; the hub fetches it and fits it in 300x160. chart: up to 12 numbers, for "
-    "a trend or a comparison. For the price history of a crypto or a stock use chart with quote, never invent "
+    "a trend or a comparison. For the price history of a CRYPTO use chart with quote, never invent "
     'numbers: e.g. {"type":"chart","quote":{"kind":"crypto","symbol":"BTC","range":"3m"}}; the answer gives the '
     "figures to say. photo: the last picture Raoul's camera took. "
     "The answer says what had to be trimmed, and why a picture could not be shown (then try another link or go on "
@@ -131,9 +131,9 @@ TOOLS.append({"name": "board", "description": BOARD_DESCRIPTION, "inputSchema": 
             "unit": {"type": "string", "description": "chart: the unit of the values"},
             "quote": {"type": "object", "required": ["kind", "symbol"], "description": "chart: a price history the hub "
                       "fetches, instead of labels and values (a line unless kind is bar)", "properties": {
-                "kind": {"type": "string", "enum": ["crypto", "stock"]},
+                "kind": {"type": "string", "enum": ["crypto"]},
                 "symbol": {"type": "string", "maxLength": 12, "pattern": r"^\^?[A-Za-z0-9][A-Za-z0-9.\-]*$",
-                           "description": "crypto: BTC or bitcoin; stock: AAPL, AIR.PA, an index such as ^GSPC"},
+                           "description": "BTC or bitcoin, ETH..."},
                 "range": {"type": "string", "enum": ["1w", "1m", "3m", "6m", "1y"]},
                 "currency": {"type": "string", "enum": ["usd", "eur"], "description": "crypto only"}}},
             "px": {"type": "integer", "minimum": 4, "maximum": 48},
