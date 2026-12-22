@@ -246,8 +246,9 @@ static void swarmCounts() {  // "3 sessions · 5 agents" on his top line, or the
   bool counts = swarmOn && seenCount;
   auto many = [](int n) { return uiFrench ? n > 1 : n != 1; };
   if (counts) snprintf(b, sizeof(b), "%d session%s \xC2\xB7 %d agent%s", seenCount, many(seenCount) ? "s" : "", agentTotal, many(agentTotal) ? "s" : "");
-  static bool wide = false;
-  if (counts != wide) wide = counts, lv_obj_set_width(topText, counts ? 150 : 140);
+  if (counts && lv_txt_get_width(b, strlen(b), &font14, 0, LV_TEXT_FLAG_NONE) > 138) {  // keep clear of the status icons
+    snprintf(b, sizeof(b), "%d sess. \xC2\xB7 %d ag.", seenCount, agentTotal);
+  }
   say(topText, counts ? b : faceTop);
 }
 
