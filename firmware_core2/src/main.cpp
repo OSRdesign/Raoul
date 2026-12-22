@@ -144,10 +144,11 @@ static void pollButton() {
   static uint32_t since = 0;
   static bool talking = false, moved = false, held = false;
 #ifdef RAOUL_FNK
-  // A finger that sets off sideways over the Clock app's minutes slides them: followed at every poll (20 ms), never
-  // a tap; on lifting, how fast it went (from the last 80 ms it was on the glass) lets them glide on.
+  // A finger that sets off along one of the Clock app's wheels (sideways over the timer's minutes, up or down over the
+  // alarm's hour and minutes) turns it: followed at every poll (20 ms), never a tap; on lifting, how fast it went
+  // (from the last 80 ms it was on the glass) lets it glide on.
   static const int SLIDE_SLOP = 10, SLIDE_SAMPLES = 8;
-  static bool slideKnown = false, sliding = false;
+  static bool slideKnown = false, sliding = false, slideUpright = false;  // upright: the wheel goes up and down
   static int slideX = -1, slideN = 0;
   static int16_t slideAt[SLIDE_SAMPLES];
   static uint32_t slideWhen[SLIDE_SAMPLES];
@@ -199,15 +200,17 @@ static void pollButton() {
 #ifdef RAOUL_FNK
     if (!slideKnown && (abs(x - x0) > SLIDE_SLOP || abs(y - y0) > SLIDE_SLOP)) {  // which way it set off decides, once
       slideKnown = true;
-      sliding = abs(x - x0) > abs(y - y0) && !uiEdge(fx, fy) && !uiShadeUp() && !uiRingUp() && clockSlideAt(x0, y0);
+      uint8_t wheel = uiEdge(fx, fy) || uiShadeUp() || uiRingUp() ? 0 : clockSlideAt(x0, y0, x - x0, y - y0);
+      sliding = wheel != 0, slideUpright = wheel == 2;
     }
     if (sliding) {
+      int along = slideUpright ? y : x;
       moved = true;  // never a tap, nor held
       if (now) {
-        slideAt[slideN % SLIDE_SAMPLES] = x, slideWhen[slideN % SLIDE_SAMPLES] = millis();
+        slideAt[slideN % SLIDE_SAMPLES] = along, slideWhen[slideN % SLIDE_SAMPLES] = millis();
         slideN++;
       }
-      if (x != slideX && uxQueueMessagesWaiting(touchQueue) < 4) slideX = x, uiGesture(G_DRAG, x, y, x0, y0);
+      if (along != slideX && uxQueueMessagesWaiting(touchQueue) < 4) slideX = along, uiGesture(G_DRAG, x, y, x0, y0);
     }
     static uint32_t dragged = 0;  // on the quick settings and the ring's knob a moving finger is followed, a few times a second
     static int dragX = -1;

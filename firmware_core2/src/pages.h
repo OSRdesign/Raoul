@@ -17,10 +17,10 @@ enum Page { PAGE_FACE, PAGE_CLOCK, PAGE_SESSIONS, PAGE_HOME,
 #endif
             PAGE_SETTINGS, PAGES };
 // G_HOME, G_BACK and G_SHADE are swipes that start at an edge of the screen; G_DRAG, a finger still moving over the
-// quick settings, the ring's knob or the Clock app's minutes; G_DROP, the finger on those minutes lifted, with how
-// fast it went sideways (Freenove board only)
+// quick settings, the ring's knob or one of the Clock app's wheels; G_DROP, the finger on a wheel lifted, with how
+// fast it went along it (Freenove board only)
 enum Gesture : uint8_t { G_TAP, G_LONG, G_LEFT, G_RIGHT, G_UP, G_DOWN, G_HOME, G_BACK, G_SHADE, G_DRAG, G_DROP };
-struct Touched { uint8_t kind; int16_t x, y, x0, y0, v; };  // x0, y0: where a swipe started; v: px/s sideways (G_DROP)
+struct Touched { uint8_t kind; int16_t x, y, x0, y0, v; };  // x0, y0: where a swipe started; v: px/s along the wheel (G_DROP)
 
 static volatile uint8_t uiPage = PAGE_FACE;
 static volatile bool uiDark = false, uiFinger = false;
@@ -624,7 +624,7 @@ static void gestures() {
       if (t.kind != G_DRAG) uiLight();
       continue;
     }
-    if (t.kind == G_DRAG || t.kind == G_DROP) {  // the Clock app's minutes under a sideways finger
+    if (t.kind == G_DRAG || t.kind == G_DROP) {  // one of the Clock app's wheels under a finger
       if (uiPage == PAGE_ALARMS) clockSlide(t);  // else the shade went up under a moving finger, or the page changed
       if (t.kind == G_DROP) uiLight();
       continue;
