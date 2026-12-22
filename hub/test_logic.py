@@ -869,6 +869,52 @@ check("demo: a board without the sessions screen gets none", refused and dh.demo
 H.CORE2 = True
 started = call("/demo") == {"demo": "swarm"} and dh.demo is not None
 check("/demo starts and stops it", started and call("/demo", scenario="stop") == {"demo": "stop"} and dh.demo is None)
+# the whiteboard: POST /board sends a card ('W') to a touch board, then its pictures in pieces ('w')
+import whiteboard as WB
+dh.board.sent.clear()
+r = call("/board", sample="transit")
+check("/board: a sample is one 'W' frame, the card's own bytes",
+      [k for k, _ in dh.board.sent] == ["W"] and dh.board.sent[0][1] == WB.sample_transit().encode()
+      and r == {"id": 102, "bytes": len(dh.board.sent[0][1]), "notes": []})
+dh.board.sent.clear()
+began = time.time()
+r = call("/board", sample="picture")
+sent, took = list(dh.board.sent), time.time() - began
+pieces = [(struct.unpack_from("<HBII", d), d[11:]) for k, d in sent[1:] if k == "w"]
+offsets = [head[3] for head, _ in pieces]
+check("/board: a picture follows its card, in pieces of 4 KB at most, in order, about 30 ms apart",
+      sent[0][0] == "W" and WB.Card.decode(sent[0][1]).blocks[2]["type"] == "image" and len(pieces) == len(sent) - 1
+      and len(pieces) == -(-300 * 160 * 2 // (4096 - 11)) and all(len(d) <= 4096 for _, d in sent[1:])
+      and all(head[:3] == (r["id"], 0, 300 * 160 * 2) for head, _ in pieces)
+      and offsets == [sum(len(p) for _, p in pieces[:i]) for i in range(len(pieces))]
+      and sum(len(p) for _, p in pieces) == 300 * 160 * 2 and took >= 0.025 * len(pieces))
+dh.board.sent.clear()
+r = call("/board", card={"title": "Shopping", "id": 7, "blocks": [{"type": "list", "items": ["eggs", "milk"]},
+                                                                  {"type": "image", "w": 9}]})
+card = WB.Card.decode(dh.board.sent[0][1]) if dh.board.sent else None
+check("/board: a card from JSON, and what was changed in it said back",
+      card is not None and card.header == "Shopping" and card.id == 7 == r["id"] and len(card.blocks) == 1
+      and [k for k, _ in dh.board.sent] == ["W"] and any("image" in n for n in r["notes"]))
+
+
+def board_refused(token="t", **body):
+    req = urllib.request.Request(f"http://127.0.0.1:{server.server_port}/board", json.dumps(body).encode(),
+                                 {"X-Raoul-Token": token})
+    try:
+        urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=20)
+    except urllib.error.HTTPError as e:
+        return e.code
+    return 200
+
+
+dh.board.sent.clear()
+codes = [board_refused(sample="nope"), board_refused(), board_refused(card="a card"), board_refused(card=[1])]
+H.CORE2 = False
+codes.append(board_refused(sample="recipe"))
+H.CORE2 = True
+check("/board: 400 for an unknown sample, no card, a card not an object, a board without a screen; nothing sent",
+      codes == [400] * 5 and not dh.board.sent)
+check("/board: the token is needed", board_refused(token="wrong", sample="recipe") == 403 and not dh.board.sent)
 server.shutdown()
 H.CORE2 = False
 kept_volume, kept_bright = tb.volume, tb.brightness

@@ -2,6 +2,8 @@
     hubctl.py character [NAME] [--core2]    who is on the screen; without a name, lists them
     hubctl.py demo [swarm|stop] [--core2]   made-up sessions on a touch board's rows, to try its swarm
     hubctl.py board preview recipe|transit|notes [out.png]   draw a sample whiteboard card here, no hub needed
+    hubctl.py board demo [recipe|transit|notes|picture|all] [--core2]   a sample card on the touch board (all: 4 s apart)
+    hubctl.py board json FILE [--core2]     a card of your own on the touch board: {"title": ..., "blocks": [...]}
     hubctl.py server HOST    use the hub installed on that machine (an ssh host), see deploy/install-server.sh
     hubctl.py server --off   run the hub on this PC again"""
 import json, os, pathlib, signal, socket, subprocess, sys, time, urllib.request
@@ -180,3 +182,22 @@ if __name__ == "__main__":
         names = [x for x in sys.argv[2:] if not x.startswith("--")]
         r = post("/demo", {"scenario": names[0] if names else "swarm"}, port=8767 if "--core2" in sys.argv else 8765)
         print("demo stopped" if r["demo"] == "stop" else "demo started: about 75 s")
+    elif cmd == "board":  # a whiteboard card on the touch board: a sample, or a card's JSON from a file
+        args = [x for x in sys.argv[2:] if not x.startswith("--")]
+        if args[:1] == ["json"] and len(args) == 2:
+            bodies = [(args[1], {"card": json.loads(pathlib.Path(args[1]).read_text(encoding="utf-8"))})]
+        elif args[:1] == ["demo"] and len(args) <= 2:
+            names = ["recipe", "transit", "notes"] if args[1:] in ([], ["all"]) else args[1:]
+            bodies = [(name, {"sample": name}) for name in names]
+        else:
+            sys.exit("hubctl.py board demo [recipe|transit|notes|picture|all] | board json FILE | board preview NAME")
+        for i, (name, body) in enumerate(bodies):
+            if i:
+                time.sleep(4)
+            try:
+                r = post("/board", body, timeout=30, port=8767 if "--core2" in sys.argv else 8765)
+            except urllib.error.HTTPError as e:
+                sys.exit(f"{name}: {json.load(e).get('error', e)}")
+            print(f"{name}: card {r['id']}, {r['bytes']} bytes")
+            for note in r["notes"]:
+                print("  note:", note)

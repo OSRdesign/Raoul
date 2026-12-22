@@ -23,6 +23,7 @@ import house
 import weather
 import sounds
 import voicenotes
+import whiteboard
 import wifilink
 
 HERE = pathlib.Path(__file__).parent
@@ -1513,6 +1514,16 @@ class Hub:
         finally:
             self.card_lock.release()
 
+    def show_card(self, card):
+        """A whiteboard card on a touch board (hub/whiteboard.py, firmware_core2/src/board.h): the card ('W'), then
+        its pictures in pieces ('w'), paced as the other bulk sends are. Its notes say what it gave up to fit."""
+        frame = card.encode()
+        self.board.send("W", frame)
+        for piece in card.image_chunks():
+            time.sleep(0.03)
+            self.board.send("w", piece)
+        return {"id": card.id, "bytes": len(frame), "notes": list(card.notes)}
+
     def overview(self):
         """"volume, timer end, timer label", then a row per session and per agent under it: depth, state, name,
         activity, since, and the session's colour number (on its agents too). Times are local."""
@@ -2068,6 +2079,30 @@ class Hub:
                 self.last_face = None
 
 
+def picture_card():
+    """A card with a picture of the hub's own, to try a board's pictures (the whiteboard samples have none): bars in
+    red, green, blue and white, named under them (a wrong byte order swaps them), a grey ramp, a black dot top left."""
+    from PIL import ImageDraw
+    im = Image.new("RGB", (whiteboard.IMAGE_W, whiteboard.IMAGE_H), whiteboard.COLOURS["card"])
+    d = ImageDraw.Draw(im)
+    for i, (name, rgb) in enumerate((("red", (255, 0, 0)), ("green", (0, 255, 0)), ("blue", (0, 0, 255)),
+                                     ("white", (255, 255, 255)))):
+        d.rectangle([i * 75, 0, i * 75 + 74, 99], fill=rgb)
+        d.text((i * 75 + 6, 104), name, fill=whiteboard.COLOURS["normal"])
+    for x in range(whiteboard.IMAGE_W):
+        d.line([x, 124, x, 159], fill=(x * 255 // (whiteboard.IMAGE_W - 1),) * 3)
+    d.ellipse([4, 4, 20, 20], fill=(0, 0, 0))
+    card = whiteboard.Card("Picture test", id=104)
+    card.title("Picture test")
+    card.text("Red, green, blue and white bars, then a grey ramp from black on the left.", tone="dim")
+    card.image(im, caption="300 x 160, RGB565 big endian")
+    card.text("Until all its pieces have come, the picture is a placeholder.")
+    return card
+
+
+BOARD_SAMPLES = {**whiteboard.SAMPLES, "picture": picture_card}  # POST /board {"sample": name}
+
+
 def make_handler(hub, token):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -2146,6 +2181,19 @@ def make_handler(hub, token):
                         return self.reply({"error": "scenario: swarm or stop"}, 400)
                     hub.start_demo(scenario)
                     return self.reply({"demo": scenario})
+                if self.path == "/board":  # a whiteboard card on a touch board: a sample, or a card's JSON
+                    if not CORE2:
+                        return self.reply({"error": "this board has no screen for cards"}, 400)
+                    sample, spec = a.get("sample"), a.get("card")
+                    if sample is not None:
+                        if str(sample) not in BOARD_SAMPLES:
+                            return self.reply({"error": "sample: " + " | ".join(BOARD_SAMPLES)}, 400)
+                        card = BOARD_SAMPLES[str(sample)]()
+                    elif isinstance(spec, dict):
+                        card = whiteboard.Card.from_json(spec)
+                    else:
+                        return self.reply({"error": 'send {"sample": name} or {"card": {"title": ..., "blocks": [...]}}'}, 400)
+                    return self.reply(hub.show_card(card))
                 if self.path == "/inject" and TEST:
                     return self.reply({"to": "local" if hub.local_command(a["text"]) else hub.route(a["text"])})  # as speech goes
                 wait = min(float(a.get("wait", 0)), 25) if self.path == "/poll" else 0
