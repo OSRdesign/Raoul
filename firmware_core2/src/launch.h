@@ -28,7 +28,7 @@ static const LaunchApp LAUNCH_APPS[APP_COUNT] = {
 };
 
 static int launchAt = 0;  // the page of the home on screen
-static lv_obj_t *launchGroup[LAUNCH_PAGES], *launchDot[LAUNCH_PAGES], *appName[APP_COUNT];
+static lv_obj_t *launchGroup[LAUNCH_PAGES], *launchDot[LAUNCH_PAGES], *faceDot, *appName[APP_COUNT];
 static uint32_t cardLitUntil = 0;  // a tap on the card lights it a moment (launchMascot puts it back)
 static lv_obj_t *homeCard, *homeMascot, *homeMood, *homeClock, *homeDate, *chipText, *chipBell, *chipDot, *notesBadge, *notesBadgeText, *gestureBar;
 
@@ -118,6 +118,8 @@ static void launchBegin() {
   notesBadgeText = words(notesBadge, &font14, 0xFFFFFF, 0, (18 - lv_font_get_line_height(&font14)) / 2, 22, "", LV_TEXT_ALIGN_CENTER);
   show(notesBadge, false);
   for (auto &d : launchDot) d = panel(p, 150, DOTS_Y, 5, 5, 0x464C5A, 3);
+  faceDot = panel(p, 150, DOTS_Y, 5, 5, 0xDE7C5A, 3);  // the Face, one swipe to the right: never current
+  lv_obj_set_style_bg_opa(faceDot, LV_OPA_70, 0);
   show(launchGroup[1], false);
 
   // the bar that says "swipe up from here", on top of every screen with the signal and the battery
@@ -141,7 +143,9 @@ static void drawLaunch() {
   static int dotsAt = -1, wasNight = -1;
   if (dotsAt != launchAt) {
     dotsAt = launchAt;
-    int x = SCREEN_W / 2 - (10 + (LAUNCH_PAGES - 1) * 10) / 2;  // 5 px dots 5 px apart, the one on is 10 wide
+    int x = SCREEN_W / 2 - (5 + 9 + 10 + (LAUNCH_PAGES - 1) * 10) / 2;  // Face dot, 9 px gap, then 5 px dots 5 px apart, the one on is 10 wide
+    lv_obj_set_pos(faceDot, x, DOTS_Y);
+    x += 5 + 9;
     for (int i = 0; i < LAUNCH_PAGES; i++) {
       bool on = i == launchAt;
       show(launchGroup[i], on);
