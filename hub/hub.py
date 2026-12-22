@@ -610,8 +610,10 @@ class Hub:
         self.weather_line, self.weather_at = "", 0.0
         self.ask = None  # {event, answer}
         self.load_settings()
-        self.board.greet = self.greeted  # again whenever the board (re)appears
         self.board.command = self.screen_command
+        self.board.greet = self.greeted  # again whenever the board (re)appears
+        if self.board.status:  # its hello came before this was set (hub restarted, board kept running): greet it now
+            threading.Thread(target=self.greeted, daemon=True).start()
         self.listed = []  # the session behind each row of the sessions screen
         self.shown, self.timed = None, 0.0  # the rows and the time the screen has
         self.shown_mic = None  # whether the screen was told the mic is off
