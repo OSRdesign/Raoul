@@ -10,16 +10,11 @@ watch what it is doing and approve a command from across the desk.
 
 ![Raoul on a LAFVIN ESP32-S3 board and on an M5Stack Core2](docs/img/hero.png)
 
-> **This is the `extra` branch: Raoul as a smart-home screen.** On top of Raoul basic (`main`), the touch boards get a
-> clock, a list of your sessions and agents, Home Assistant tiles, weather with a forecast screen, and settings; the
-> FNK0104B also uses its SD card. On the FNK0104B there is now a launcher home screen (swipe from the edges, quick
-> settings), a Clock app (alarms, timers, stopwatch, Pomodoro), a swarm of mini mascots on the face (one per Claude
-> session, with its agents) and a **whiteboard**: a scrollable card the hub builds for answers with detail to read
-> (tables, lists, steps, pictures, charts, tappable chips), see [docs/FNK0104B.md](docs/FNK0104B.md) and `docs/WHITEBOARD.md`. It is experimental: tried on one
-> FNK0104B over Wi-Fi with one Home Assistant. The Core2 builds but has not run these screens, and a clean install
-> from this branch has not been tested. The web flasher offers the FNK0104B extra image (0.9.0) from here; the Core2
-> extra image is still 0.8.0 and has none of the launcher or whiteboard. The whiteboard needs the extra hub from this
-> branch. Or build with PlatformIO (`pio run -e fnk0104`). Requirements, screens and pictures: [docs/FNK0104B.md](docs/FNK0104B.md).
+> **This is the `extra` branch: Raoul as a touch-screen companion.** On top of Raoul basic (`main`), the touch boards get
+> screens, apps and a whiteboard, described [below](#raoul-extra-a-touch-screen-companion-freenove-fnk0104b). It is
+> experimental: tried on one FNK0104B over Wi-Fi with one Home Assistant. The Core2 builds but has not run the
+> launcher, the Clock app or the whiteboard. The web flasher offers the FNK0104B extra image (0.9.0); the Core2 extra
+> image is still 0.8.0. Requirements, every screen and what has not been tried: [docs/FNK0104B.md](docs/FNK0104B.md).
 
 > **Early release.** The 0.6.0 firmware was tried on a Core2 and a LAFVIN board, each flashed by cable with its saved
 > settings kept. The new LAFVIN image was checked over USB; its Wi-Fi has not been tested. A full erase and flash from
@@ -41,6 +36,40 @@ watch what it is doing and approve a command from across the desk.
 
 <sub>Device bodies are illustrations. The screens are captures from the boards, with demo text; the Core2 Allow/Deny
 screen and some labels are redrawn.</sub>
+
+## Raoul extra: a touch-screen companion (Freenove FNK0104B)
+
+The 2.8" Freenove board becomes a small phone-like device for Claude Code and the house. Captures from the board, with made-up data:
+
+| Home | Apps | Quick settings |
+|---|---|---|
+| <img src="docs/img/fnk0104/home.png" width="260"> | <img src="docs/img/fnk0104/home-apps.png" width="260"> | <img src="docs/img/fnk0104/quick-settings.png" width="260"> |
+| **Alarms** | **Pomodoro** | **Your sessions, as a swarm** |
+| <img src="docs/img/fnk0104/clock-alarms.png" width="260"> | <img src="docs/img/fnk0104/clock-pomodoro.png" width="260"> | <img src="docs/img/fnk0104/swarm-many.png" width="260"> |
+| **Whiteboard: a recipe** | **Whiteboard: times** | **Whiteboard: a chart** |
+| <img src="docs/img/fnk0104/board-recipe.png" width="260"> | <img src="docs/img/fnk0104/board-transit.png" width="260"> | <img src="docs/img/fnk0104/board-chart.png" width="260"> |
+
+* **A launcher, not a menu.** Home is Raoul (tap him to talk), the time, your next alarm or timer, and your apps.
+  Swipe from the edges: down from the top for quick settings (Wi-Fi, mic mute, volume, brightness), up from the bottom
+  for home, right from the left edge to go back, left to right on home for Raoul big. Muting the mic shows a crossed
+  mic and Raoul keeps showing what your sessions are doing. Night mode dims the home screen between 22:00 and 07:00.
+* **A Clock app that works alone.** Alarms (gliding wheels, one-minute steps, repeats, snooze), up to three timers
+  of 1 to 120 minutes, a stopwatch and a Pomodoro. An alarm rings without Wi-Fi, the hub or the SD card.
+* **A swarm of mini Raouls.** Each Claude session is a small coloured mascot with its agents beside it, bouncing while it
+  works; when one finishes it posts an envelope to the big Raoul, who opens it and celebrates. The other five characters
+  do the same. `hubctl.py demo swarm` plays a made-up scenario.
+* **A whiteboard for answers with detail.** Raoul says a sentence or two and a scrollable card slides up: tables, lists,
+  steps, key figures, pictures, charts. The hub's brain composes it; the board only draws it. Chips on a card are
+  tappable (start a timer, set an alarm, start a Pomodoro, ask Raoul something). The last five cards are kept under
+  **Board**. Details and limits: [docs/WHITEBOARD.md](docs/WHITEBOARD.md).
+* **A brain that looks things up.** For timetables, prices or news it searches the web by itself, reads several pages,
+  looks for a site's data feed when a page is empty, shows what it found on the whiteboard and never invents a figure.
+  Pictures come by link, fetched by the hub under strict address and size checks; crypto price history comes from the
+  hub itself.
+* **Also on the board:** voice notes on the SD card, weather, Home Assistant tiles you add by voice, settings, and
+  a list of your sessions and agents.
+
+What you need and what has not been tried: [docs/FNK0104B.md](docs/FNK0104B.md).
 
 ## Quick start
 
@@ -130,9 +159,10 @@ off). On the LAFVIN board it is BOOT.
 
 ## Screens (touch boards)
 
-Swipe sideways between the face, a clock, your sessions and the settings. Hold the face or the clock to talk.
+On the Core2, swipe sideways between the face, a clock, your sessions and the settings; hold the face or the clock to
+talk. On the FNK0104B the launcher described above replaces this navigation, and the same apps sit behind its icons.
 
-* **Clock:** comes up after a quiet minute (change it in Settings: 1, 5, 15 or never), dim red at night.
+* **Clock (Core2):** comes up after a quiet minute (change it in Settings: 1, 5, 15 or never), dim red at night.
 * **Sessions:** what each Claude Code session is doing, with its agents underneath. Swipe up or down to scroll; tap one
   to hear its last answer (needs questions about your sessions turned on, see Privacy).
 * **Home:** tiles for your Home Assistant lights, switches, scenes and sensors; a tap switches one. **Choose** lists
@@ -168,7 +198,12 @@ Nothing is offered unless it can be read in full; edits and writes stay on the k
 * The hooks tell the hub which tool each session is using.
 * The Wi-Fi link is paired with a random token and encrypted (AES-128-CTR), with **no integrity check on frames**:
   use it on a network you trust. A paired board accepts new firmware over it. The Wi-Fi password is stored on the board.
-* The brain has no shell or file tools.
+* The brain has no shell or file tools. It does search the web and read pages for what you ask (timetables, prices,
+  news), so what you ask can end up in a web search.
+* The whiteboard (extra): the hub fetches a picture only from a public https address that the brain names, after checks
+  (public addresses only, certificate verified, size and time limits, never stored); crypto prices come from CoinGecko,
+  told only the coin and the range. The last five cards live in the board's memory and are lost at reboot. The counter
+  behind `hubctl.py board stats` keeps only the time, a length class and whether a card was shown, never what was said.
 
 **Questions about your sessions** are off by default. On a server, add `RAOUL_SESSIONS=1` to `raoul.env` (and
 `raoul2.env`) to let Raoul answer them: the hub then keeps the last requests and answers of your recent sessions in
@@ -181,7 +216,10 @@ what the boards share; `web/firmware/` the release images;
 `probe/` the hardware probe; `tools/` development scripts (bench, board and end-to-end checks, `flash.sh`).
 Release images: `pio run` in each firmware folder, then copy `firmware.factory.bin` to `web/firmware/lafvin.bin` or
 `core2.bin` or `fnk0104.bin`; raise the version in `.claude-plugin/plugin.json`.
-Tests: `hub/test_logic.py` (no board needed), `hub/test_wifi.py`.
+Tests: `hub/test_logic.py` (no board needed; it also runs the whiteboard, web image, market, chips and stats suites),
+`hub/test_wifi.py`. Release images are built with the compiler's path rewrite on (`-ffile-prefix-map`) so no build path ends
+up in them. For screenshots, a build with `-DRAOUL_SHOTS` and a hub started with `RAOUL_SHOTS=1` let
+`hubctl.py shots goto <screen>` jump the board to any screen (never in a shipped image).
 Voices are [Piper](https://github.com/rhasspy/piper) voices, downloaded at install; see their model cards for licences.
 
 ## Licence
