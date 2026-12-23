@@ -1026,6 +1026,49 @@ H.CORE2 = True
 check("/board: 400 for an unknown sample, no card, a card not an object, a board without a screen; nothing sent",
       codes == [400] * 5 and not dh.board.sent)
 check("/board: the token is needed", board_refused(token="wrong", sample="recipe") == 403 and not dh.board.sent)
+
+
+# screenshots: POST /nav sends a screen's name ('g') or a Clock act ('k') to a -DRAOUL_SHOTS firmware, only when the
+# hub was started with RAOUL_SHOTS=1
+def nav(token="t", **body):
+    req = urllib.request.Request(f"http://127.0.0.1:{server.server_port}/nav", json.dumps(body).encode(),
+                                 {"X-Raoul-Token": token})
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=20) as answer:
+            return answer.status, json.load(answer)
+    except urllib.error.HTTPError as e:
+        return e.code, None
+
+
+kept_shots = H.SHOTS
+check("/nav: off unless the hub is started with RAOUL_SHOTS=1", os.environ.get("RAOUL_SHOTS") == "1" or not H.SHOTS)
+dh.board.sent.clear()
+H.SHOTS = False
+off = [nav(page="home1")[0], nav(clock="timer:10")[0]]
+H.SHOTS, H.CORE2 = True, False
+no_screen = nav(page="home1")[0]
+H.CORE2 = True
+check("/nav: 400 without RAOUL_SHOTS=1, and for a board without a screen; nothing sent",
+      off == [400, 400] and no_screen == 400 and not dh.board.sent)
+check("/nav: the token is needed", nav(token="wrong", page="home1")[0] == 403 and not dh.board.sent)
+codes = [nav(page="nope")[0], nav(page=7)[0], nav()[0], nav(clock="ask:hello")[0], nav(clock="timer:500")[0],
+         nav(clock="open:clock")[0]]
+check("/nav: 400 for an unknown page, nothing asked, a Clock act that is not a timer, an alarm or a pomodoro; "
+      "nothing sent", codes == [400] * 6 and not dh.board.sent)
+answers = [nav(page="home1"), nav(page="alarm-edit"), nav(page="close"), nav(clock="alarm:7:30", label="Wake up"),
+           nav(clock="timer:10"), nav(clock="pomodoro", label="ignored"), nav(clock="alarm:14:00", label="Meeting with the team")]
+check("/nav: a screen's name as a 'g' frame; a Clock act as a chip's 'k' frame, its label fitted, no card to tick",
+      [c for c, _ in answers] == [200] * 7 and answers[0][1] == {"page": "home1"}
+      and answers[3][1] == {"clock": "alarm:07:30", "label": "Wake up"}
+      and dh.board.sent == [("g", b"home1"), ("g", b"alarm-edit"), ("g", b"close"), ("k", b"alarm\t07:30\tWake up\t\t"),
+                            ("k", b"timer\t10\t\t\t"), ("k", b"pomodoro\t\t\t\t"), ("k", b"alarm\t14:00\tMeeting\t\t")])
+pages_h = (H.HERE.parent / "firmware_core2" / "src" / "pages.h").read_text(encoding="utf-8")
+shots_h = pages_h.split("static void shotsGo(", 1)[-1].split("#endif", 1)[0]
+check("/nav: the screens the hub sends are exactly those the firmware knows, and hubctl.py lists them",
+      sorted(re.findall(r'!strcmp\(name, "([a-z0-9-]+)"\)', shots_h)) == sorted(H.SHOT_PAGES)
+      and all(p in (H.HERE / "hubctl.py").read_text(encoding="utf-8") for p in H.SHOT_PAGES))
+H.SHOTS = kept_shots
+dh.board.sent.clear()
 # a card while the mic is in a conversation: the conversation, the face and the mic are left alone
 dh.talking.set()
 dh.follow_until, dh.override = time.time() + 20, None

@@ -6,7 +6,8 @@
 //              m the mic is off (1) or on (0), for the Freenove board's quick settings,
 //              W a whiteboard card ("RB" then its version; anything else is the Wi-Fi set up over USB),
 //              w a piece of one of its pictures (the cards: Freenove board only, board.h),
-//              k a timer, an alarm or a pomodoro for the Clock app, from a card's chip ("what\targ\tname\tcard\tchip")
+//              k a timer, an alarm or a pomodoro for the Clock app, from a card's chip ("what\targ\tname\tcard\tchip"),
+//              g (screenshot builds only, -DRAOUL_SHOTS) a screen to go to, by name ("home1", "clock-timer": pages.h)
 // The "button" is a finger anywhere on the screen or on the three circles under it.
 // Mic and speaker share a pin: Raoul cannot hear while it speaks, and sends silence meanwhile.
 #include <Arduino.h>
@@ -438,6 +439,9 @@ static void handle(char type, uint8_t *buf, uint32_t len, int from) {
 #ifdef RAOUL_FNK
     case 'w': boardPicture(buf, len); break;
     case 'k': boardClock((char *)buf); break;
+#ifdef RAOUL_SHOTS
+    case 'g': shotsGo((char *)buf); break;  // never in a shipped image
+#endif
 #endif
     case 'K': if (from == 1) cryptoCheck(buf, len); break;
     case '?': {

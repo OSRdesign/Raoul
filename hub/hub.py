@@ -42,6 +42,11 @@ NOTES_FILE = pathlib.Path(os.environ.get("RAOUL_NOTES", str(HERE / "notes.json")
 ROTATE = int(os.environ.get("RAOUL_ROTATE", "270"))  # degrees anticlockwise for pictures
 LATE_SECONDS, REACT_EVERY = 25, 90  # a request left waiting; no two remarks of a kind closer than this
 TEST = os.environ.get("RAOUL_TEST") == "1"  # enables /inject and logs what is spoken
+# enables POST /nav, for the documentation's screenshots: a touch board built with -DRAOUL_SHOTS goes to a screen by
+# its name (frame 'g'), and its Clock app takes made-up alarms and timers as a chip's would come ('k'). Never shipped.
+SHOTS = os.environ.get("RAOUL_SHOTS") == "1"
+SHOT_PAGES = ("home1", "home2", "face", "shade", "clock-alarms", "alarm-edit", "clock-timer", "clock-stopwatch",
+              "stopwatch-run", "clock-pomodoro", "settings", "board-list", "notes", "weather", "home-tiles", "close")
 LEDS = {"off": (0, 0, 0), "live": (40, 0, 0), "think": (30, 18, 0), "talk": (0, 8, 40), "ready": (0, 4, 1),
         "ask": (40, 24, 0)}
 FOLLOW_UP = 8          # seconds after an answer when you can reply without saying "Raoul"
@@ -2330,6 +2335,25 @@ def make_handler(hub, token):
                         return self.reply({"error": "scenario: swarm or stop"}, 400)
                     hub.start_demo(scenario)
                     return self.reply({"demo": scenario})
+                if self.path == "/nav":  # screenshots: a screen by name, or a Clock act (RAOUL_SHOTS only)
+                    if not SHOTS:
+                        return self.reply({"error": "screenshots are off: start the hub with RAOUL_SHOTS=1"}, 400)
+                    if not CORE2:
+                        return self.reply({"error": "this board has no screen"}, 400)
+                    page, clock = a.get("page"), a.get("clock")
+                    if page is not None:
+                        if not isinstance(page, str) or page not in SHOT_PAGES:
+                            return self.reply({"error": "page: " + " | ".join(SHOT_PAGES)}, 400)
+                        hub.board.send("g", page.encode())
+                        return self.reply({"page": page})
+                    act, _ = whiteboard.chip_act(clock)
+                    kind, _, arg = (act or "").partition(":")
+                    if kind not in ("timer", "alarm", "pomodoro"):
+                        return self.reply({"error": 'send {"page": name} or {"clock": "timer:N" | "alarm:HH:MM" | '
+                                                    '"pomodoro", "label": ...}'}, 400)
+                    label = whiteboard.clock_label(a.get("label") or "") if kind != "pomodoro" else ""
+                    hub.board.send("k", "\t".join((kind, arg, label, "", "")).encode())  # no card to tick
+                    return self.reply({"clock": act, "label": label})
                 if self.path == "/board":  # a whiteboard card on a touch board: a sample, or a card's JSON
                     if not CORE2:
                         return self.reply({"error": "this board has no screen for cards"}, 400)

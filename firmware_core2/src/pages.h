@@ -568,6 +568,60 @@ static void uiAttention() {
   if (uiPage != PAGE_FACE) uiTurnTo(PAGE_FACE), uiLight();
 }
 
+#if defined(RAOUL_FNK) && defined(RAOUL_SHOTS)
+// Screenshot builds only (-DRAOUL_SHOTS, never in a shipped image): frame 'g' from the hub (POST /nav, hubctl.py shots
+// goto) names a screen, and the board goes there as a finger would, through the same calls, so that what it shows is
+// what a user sees. Unknown names do nothing.
+static void shotsApp(int page) {  // Home (a card up goes, as Home closes it), then the app's icon on its home page
+  boardClose();
+  uiTurnTo(PAGE_LAUNCH);
+  for (int i = 0; i < APP_COUNT; i++)
+    if (LAUNCH_APPS[i].page == page) launchAt = i / LAUNCH_ICONS;
+  if (page != PAGE_LAUNCH) uiTurnTo(page);
+}
+
+static void shotsTap(uint8_t act, int arg = 0) {  // a button of the Clock app, as clockTapped does it
+  clockAct(act, arg);
+  clockBuilt = false;
+  drawClockApp();
+}
+
+static void shotsClock(int tab) {  // the Clock app, then a tab of its rail
+  shotsApp(PAGE_ALARMS);
+  shotsTap(CA_TAB, tab);
+}
+
+static void shotsGo(const char *name) {
+  uiWake();
+  if (!strcmp(name, "home1")) shotsApp(PAGE_LAUNCH), launchAt = 0;
+  else if (!strcmp(name, "home2")) shotsApp(PAGE_LAUNCH), launchAt = 1;  // a swipe left
+  else if (!strcmp(name, "face")) shotsApp(PAGE_LAUNCH), launchAt = 0, uiTurnTo(PAGE_FACE);  // right, on the home's first page
+  else if (!strcmp(name, "shade")) shadeShow();  // down from the top edge, over what is up
+  else if (!strcmp(name, "clock-alarms")) shotsClock(0);
+  else if (!strcmp(name, "alarm-edit")) {  // the first alarm's row
+    shotsClock(0);
+    if (alarmCount) shotsTap(CA_ALARM, 0);
+  } else if (!strcmp(name, "clock-timer")) shotsClock(1);
+  else if (!strcmp(name, "clock-stopwatch")) shotsClock(2);
+  else if (!strcmp(name, "stopwatch-run")) {  // its Start button
+    shotsClock(2);
+    if (!watch.run) shotsTap(CA_WATCH_GO);
+  } else if (!strcmp(name, "clock-pomodoro")) shotsClock(3);
+  else if (!strcmp(name, "settings")) shotsApp(PAGE_SETTINGS);
+  else if (!strcmp(name, "board-list")) shotsApp(PAGE_BOARD);
+  else if (!strcmp(name, "notes")) shotsApp(PAGE_NOTES);
+  else if (!strcmp(name, "home-tiles")) shotsApp(PAGE_HOME);
+  else if (!strcmp(name, "weather")) shotsApp(PAGE_LAUNCH), launchAt = 0, uiSend("forecast 1");  // as its icon: the hub's scene
+  else if (!strcmp(name, "close")) {  // whatever is over the page: the ring (as its knob), a scene, the quick settings, a card
+    if (clockRinging) alertStop(false);
+    if (sceneUp()) sceneHide();
+    shadeClose();
+    boardClose();
+  } else return;
+  uiLight();
+}
+#endif
+
 static bool uiNight() {
   uint32_t now = uiNow();
   int hour = now / 3600 % 24;

@@ -5,11 +5,18 @@
     hubctl.py board demo [recipe|transit|notes|picture|chips|all] [--core2]   a sample card on the touch board (all: 4 s apart)
     hubctl.py board json FILE [--core2]     a card of your own on the touch board: {"title": ..., "blocks": [...]}
     hubctl.py board stats [--core2]         how often the brain's answers used the board (counts, never words)
+    hubctl.py shots goto PAGE [--core2]     screenshots: a -DRAOUL_SHOTS firmware goes to that screen (home1, home2,
+                                            face, shade, clock-alarms, alarm-edit, clock-timer, clock-stopwatch,
+                                            stopwatch-run, clock-pomodoro, settings, board-list, notes, weather,
+                                            home-tiles, close); the hub must run with RAOUL_SHOTS=1
+    hubctl.py shots seed [--core2]          made-up Clock data for them: two alarms and a 10-minute timer
+    hubctl.py shots clock ACT [LABEL] [--core2]   one more: timer:N, alarm:HH:MM or pomodoro
     hubctl.py server HOST    use the hub installed on that machine (an ssh host), see deploy/install-server.sh
     hubctl.py server --off   run the hub on this PC again"""
 import json, os, pathlib, signal, socket, subprocess, sys, time, urllib.request
 
 HERE = pathlib.Path(__file__).parent
+SHOTS_SEED = [("alarm:07:30", "Wake up"), ("alarm:14:00", "Meeting"), ("timer:10", "")]  # hubctl.py shots seed
 
 
 def post(path, body=None, timeout=10, port=8765):
@@ -183,6 +190,22 @@ if __name__ == "__main__":
         names = [x for x in sys.argv[2:] if not x.startswith("--")]
         r = post("/demo", {"scenario": names[0] if names else "swarm"}, port=8767 if "--core2" in sys.argv else 8765)
         print("demo stopped" if r["demo"] == "stop" else "demo started: about 75 s")
+    elif cmd == "shots":  # screenshots of a touch board: a -DRAOUL_SHOTS firmware, the hub started with RAOUL_SHOTS=1
+        args = [x for x in sys.argv[2:] if not x.startswith("--")]
+        if args[:1] == ["goto"] and len(args) == 2:
+            bodies = [{"page": args[1]}]
+        elif args == ["seed"]:
+            bodies = [{"clock": act, "label": label} for act, label in SHOTS_SEED]
+        elif args[:1] == ["clock"] and len(args) in (2, 3):
+            bodies = [{"clock": args[1], "label": args[2] if len(args) == 3 else ""}]
+        else:
+            sys.exit("hubctl.py shots goto PAGE | shots seed | shots clock timer:N|alarm:HH:MM|pomodoro [LABEL]")
+        for body in bodies:
+            try:
+                r = post("/nav", body, port=8767 if "--core2" in sys.argv else 8765)
+            except urllib.error.HTTPError as e:
+                sys.exit(json.load(e).get("error", str(e)))
+            print("sent:", r.get("page") or f"{r['clock']} {r['label']}".strip())
     elif cmd == "board":  # a whiteboard card on the touch board: a sample, or a card's JSON from a file
         args = [x for x in sys.argv[2:] if not x.startswith("--")]
         if args == ["stats"]:  # how often his own brain's answers used the board (counts only, never words)
