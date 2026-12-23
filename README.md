@@ -15,11 +15,11 @@ watch what it is doing and approve a command from across the desk.
 > FNK0104B also uses its SD card. On the FNK0104B there is now a launcher home screen (swipe from the edges, quick
 > settings), a Clock app (alarms, timers, stopwatch, Pomodoro), a swarm of mini mascots on the face (one per Claude
 > session, with its agents) and a **whiteboard**: a scrollable card the hub builds for answers with detail to read
-> (tables, lists, steps, pictures, charts, tappable chips), see `docs/WHITEBOARD.md`. It is experimental: tried on one
+> (tables, lists, steps, pictures, charts, tappable chips), see [docs/FNK0104B.md](docs/FNK0104B.md) and `docs/WHITEBOARD.md`. It is experimental: tried on one
 > FNK0104B over Wi-Fi with one Home Assistant. The Core2 builds but has not run these screens, and a clean install
 > from this branch has not been tested. The web flasher offers the FNK0104B extra image (0.9.0) from here; the Core2
 > extra image is still 0.8.0 and has none of the launcher or whiteboard. The whiteboard needs the extra hub from this
-> branch. Or build with PlatformIO (`pio run -e fnk0104`).
+> branch. Or build with PlatformIO (`pio run -e fnk0104`). Requirements, screens and pictures: [docs/FNK0104B.md](docs/FNK0104B.md).
 
 > **Early release.** The 0.6.0 firmware was tried on a Core2 and a LAFVIN board, each flashed by cable with its saved
 > settings kept. The new LAFVIN image was checked over USB; its Wi-Fi has not been tested. A full erase and flash from

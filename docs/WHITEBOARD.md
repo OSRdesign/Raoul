@@ -1,5 +1,7 @@
 # Whiteboard (draft spec)
 
+Captures from the board: [docs/FNK0104B.md](FNK0104B.md).
+
 A scrollable card the hub composes and the touch board (FNK, Core2) draws: the visual half of an answer.
 Raoul says one or two sentences; the whiteboard carries the detail (a table of times, a recipe, a list).
 The hub decides *what* matters and *how* to lay it out; the board only draws. No maps, no animation in v1 (a GIF
