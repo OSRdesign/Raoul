@@ -39,3 +39,6 @@ bin/
 backup*/
 tiles.json
 weather.json
+
+# local working notes
+PROJECT-NOTES.md
