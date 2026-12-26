@@ -35,11 +35,23 @@ static const int EDGE_TOP = 16, EDGE_BOTTOM = 224, EDGE_LEFT = 14;
 static bool uiEdge(int x, int y) { return x >= 0 && y >= 0 && (y < EDGE_TOP || y >= EDGE_BOTTOM || x < EDGE_LEFT); }
 #endif
 
+#ifdef RAOUL_FNK
+// On Raoul's face and the home nothing scrolls up and down, so there a vertical swipe may set off well clear of the
+// edge (the bottom and top 56 px) and still go home or pull the quick settings. Everywhere else, and over a card, the
+// quick settings or the ring, only the 16 px edge does, as a list or a wheel there turns with the same swipe.
+static bool uiBoardUp();
+static bool uiShadeUp();
+static bool uiRingUp();
+static const int EDGE_WIDE = 56;
+static bool uiWideEdge() { return (uiPage == PAGE_FACE || uiPage == PAGE_LAUNCH) && !uiBoardUp() && !uiShadeUp() && !uiRingUp(); }
+#endif
+
 // called from the touch task; x0, y0 is where the finger came down, for a swipe
 static void uiGesture(uint8_t kind, int x, int y, int x0 = -1, int y0 = -1, int v = 0) {
 #ifdef RAOUL_FNK
-  if (kind == G_UP && y0 >= EDGE_BOTTOM) kind = G_HOME;
-  else if (kind == G_DOWN && y0 >= 0 && y0 < EDGE_TOP) kind = G_SHADE;
+  int wide = uiWideEdge() ? EDGE_WIDE : 0;
+  if (kind == G_UP && y0 >= (wide ? SCREEN_H - wide : EDGE_BOTTOM)) kind = G_HOME;
+  else if (kind == G_DOWN && y0 >= 0 && y0 < (wide ? wide : EDGE_TOP)) kind = G_SHADE;
   else if (kind == G_RIGHT && x0 >= 0 && x0 < EDGE_LEFT) kind = G_BACK;
 #endif
   Touched t = {kind, (int16_t)x, (int16_t)y, (int16_t)x0, (int16_t)y0, (int16_t)constrain(v, -30000, 30000)};
