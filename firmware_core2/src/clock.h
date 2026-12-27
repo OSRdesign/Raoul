@@ -1,4 +1,4 @@
-// The Clock app of the Freenove board (PAGE_ALARMS): alarms, timers and a stopwatch that live on the board, and the
+// The Clock app of the touch UI (PAGE_ALARMS): alarms, timers and a stopwatch that live on the board, and the
 // ring that comes up over everything when one of them is due. A rail on the left picks Alarms, Timer, Stopwatch or
 // Pomodoro.
 //   Alarms: 8 at most, kept in the store as one blob, "alarms": a format byte, a count, then 16 bytes each (hour,
@@ -17,7 +17,7 @@
 // Every touch comes as a gesture (pages.h); where each one counts is noted while drawing (clockHit). The wheels alone,
 // the timer's minutes (and, on the same circles, a pomodoro length) and the alarm's hour and minutes, follow a moving
 // finger (G_DRAG, G_DROP: clockSlide) and move on their own a while after (wheelsTick).
-// Included by pages.h (Freenove only), after the helpers it draws with.
+// Included by pages.h (touch UI only), after the helpers it draws with.
 #pragma once
 
 static const uint32_t CK_TEXT = 0xEBEEF5, CK_DIM = 0x8C94A5, CK_CARD = 0x181C24, CK_BTN = 0x2D3442, CK_RAIL = 0x10121A;

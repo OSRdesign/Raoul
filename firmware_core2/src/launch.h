@@ -1,8 +1,8 @@
-// The home of the Freenove board (PAGE_LAUNCH): Raoul's card, the time, one chip, the apps on two pages.
+// The home of the touch UI (PAGE_LAUNCH): Raoul's card, the time, one chip, the apps on two pages.
 // Up from the bottom edge comes back here from anywhere; a sideways swipe changes its page, and right on the first
 // page (not from the left edge) opens his face, big (PAGE_FACE). The apps are the other pages. Nothing here is a
 // widget: a tap on Raoul's card talks to him (the hub listens as for the wake word), the chip only shows, the icons open.
-// Included by pages.h (Freenove only), after the helpers it draws with.
+// Included by pages.h (touch UI only), after the helpers it draws with.
 #pragma once
 
 static void uiTurnTo(int page);

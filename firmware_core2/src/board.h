@@ -1,4 +1,4 @@
-// The whiteboard of the Freenove board: cards the hub composes (hub/whiteboard.py, docs/WHITEBOARD.md), drawn over
+// The whiteboard of the touch UI: cards the hub composes (hub/whiteboard.py, docs/WHITEBOARD.md), drawn over
 // whatever page is up, scrolled with a finger, and kept a while in a history that the Board app lists.
 //   Frames: 'W' a card, RWB1: 'R' 'B' version (1) flags id:u16 nblocks:u8 title:str8, then each block as type:u8
 //     len:u16 payload (strings are u8 or u16 lengths, then UTF-8). 'w' a piece of one of its pictures: id:u16 slot:u8
@@ -28,7 +28,7 @@
 //     not. A chip that does something is lit; under a tap it is pressed a moment. A tap counts while the card stands
 //     still (one that stops it gliding does only that), not in its first half second, and not within 400 ms of the
 //     last chip tapped; a finger that moves drags the card and taps nothing.
-// Included by pages.h (Freenove only), after the Clock app, whose wheel constants and clockCommand it uses.
+// Included by pages.h (touch UI only), after the Clock app, whose wheel constants and clockCommand it uses.
 #pragma once
 
 static uint32_t hueColor(int hue);  // swarm.h: a session's colour

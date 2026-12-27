@@ -3,12 +3,13 @@
 //   to host:   H hello, A mic audio (16 kHz s16 mono), B button (1 down, 0 up), I jpeg (always empty), X screenshot
 //   from host: P speaker audio, Q stop speaking, F face ("state\ttitle\ttext\ttop\tseconds\tdots"),
 //              G photo preview (u32 offset + RGB565), L led rgb, S snap, ? hello, X screenshot,
-//              m the mic is off (1) or on (0), for the Freenove board's quick settings,
+//              m the mic is off (1) or on (0), for the quick settings,
 //              W a whiteboard card ("RB" then its version; anything else is the Wi-Fi set up over USB),
-//              w a piece of one of its pictures (the cards: Freenove board only, board.h),
+//              w a piece of one of its pictures (the cards: board.h),
 //              k a timer, an alarm or a pomodoro for the Clock app, from a card's chip ("what\targ\tname\tcard\tchip"),
 //              g (screenshot builds only, -DRAOUL_SHOTS) a screen to go to, by name ("home1", "clock-timer": pages.h)
-// The "button" is a finger anywhere on the screen or on the three circles under it.
+// The "button" is a finger on Raoul's face, the side button (BOOT on the Freenove board), and on the Core2 the third
+// circle under the screen too (the first two are back and home).
 // Mic and speaker share a pin: Raoul cannot hear while it speaks, and sends silence meanwhile.
 #include <Arduino.h>
 #ifdef RAOUL_FNK
@@ -20,6 +21,10 @@
 #include <lvgl.h>
 #include "ui.h"
 #include "link.h"
+
+#if defined(RAOUL_TOUCHUI) && !defined(RAOUL_FNK)
+#define RAOUL_CIRCLES  // the Core2's glass goes on over the three circles under its screen: they are buttons
+#endif
 
 static const uint32_t BAUD = 921600;  // the mic alone is 32 kB/s
 static const int RATE = 16000;
@@ -99,6 +104,16 @@ static void pollButton() {
     }
   }
   if (now && !touching && !down) fx = x, fy = y;
+#ifdef RAOUL_CIRCLES
+  // Past the screen's edge the glass has the three circles (under it, or over it when the screen is flipped): a finger
+  // that comes down on one and lifts there is that button, the left one back, the middle one home, the right one the
+  // face's button (held: talk); one that moves off is a swipe from the edge beside them. Never a touch on the screen.
+  static int circle = -1;  // as the screen is seen: 0 left (A, or C flipped), 1 middle, 2 right; -1 the screen
+  if (now && !touching && !down) {
+    circle = fy < 0 || fy >= SCREEN_H ? constrain(fx * 3 / SCREEN_W, 0, 2) : -1;
+    fy = constrain(fy, 0, SCREEN_H - 1);  // the circles count as the edge row beside them
+  }
+#endif
   touching = now;
   uiFinger = now;
   if (uiAsking) {  // the glass answers the question instead of being the button
@@ -147,7 +162,7 @@ static void pollButton() {
   static int x0 = 0, y0 = 0;
   static uint32_t since = 0;
   static bool talking = false, moved = false, held = false;
-#ifdef RAOUL_FNK
+#ifdef RAOUL_TOUCHUI
   // A finger that sets off along one of the Clock app's wheels (sideways over the timer's minutes, up or down over the
   // alarm's hour and minutes) turns it: followed at every poll (20 ms), never a tap; on lifting, how fast it went
   // (from the last 80 ms it was on the glass) lets it glide on.
@@ -163,7 +178,7 @@ static void pollButton() {
     if (down) {
       x0 = x, y0 = y, since = millis();
       talking = moved = held = false;
-#ifdef RAOUL_FNK
+#ifdef RAOUL_TOUCHUI
       slideKnown = sliding = false, slideX = -1, slideN = 0;
 #endif
       uiActive = since;
@@ -175,7 +190,7 @@ static void pollButton() {
     } else if (talking) {
       uint8_t b = 0;
       sendFrame('B', &b, 1);
-#ifdef RAOUL_FNK
+#ifdef RAOUL_TOUCHUI
     } else if (sliding) {
       int v = 0, last = (slideN - 1) % SLIDE_SAMPLES;
       for (int k = slideN - 1; k >= 0 && k > slideN - 1 - SLIDE_SAMPLES; k--) {  // the oldest sample at most 80 ms old
@@ -189,6 +204,15 @@ static void pollButton() {
     } else if (moved) {
       int dx = x - x0, dy = y - y0;
       uiGesture(abs(dx) > abs(dy) ? (dx < 0 ? G_LEFT : G_RIGHT) : (dy < 0 ? G_UP : G_DOWN), x, y, fx, fy);
+#ifdef RAOUL_CIRCLES
+    } else if (circle == 2) {  // the right circle let go before it talked: the face's click
+      uint8_t b = 1;
+      sendFrame('B', &b, 1);
+      b = 0;
+      sendFrame('B', &b, 1);
+    } else if (circle >= 0) {  // the left or the middle one: back or home, as the swipes from the edges
+      uiGesture(circle ? G_HOME : G_BACK, -1, -1);
+#endif
     } else if (!held) {
       if (uiPage == PAGE_FACE && !uiShadeUp() && !uiRingUp() && !uiBoardUp()) {  // a click: cancel, or half of the double-click that mutes
         uint8_t b = 1;
@@ -201,7 +225,7 @@ static void pollButton() {
   }
   if (down && !talking) {
     moved |= abs(x - x0) > 30 || abs(y - y0) > 30;
-#ifdef RAOUL_FNK
+#ifdef RAOUL_TOUCHUI
     if (!slideKnown && (abs(x - x0) > SLIDE_SLOP || abs(y - y0) > SLIDE_SLOP)) {  // which way it set off decides, once
       slideKnown = true;
       uint8_t wheel = uiEdge(fx, fy) || uiShadeUp() || uiRingUp() ? 0
@@ -225,8 +249,11 @@ static void pollButton() {
       dragged = millis(), dragX = x, uiGesture(G_DRAG, x, y, fx, fy);
 #endif
     bool talk = uiTalkPage();
-#ifdef RAOUL_FNK
+#ifdef RAOUL_TOUCHUI
     talk = talk && !uiEdge(fx, fy);  // a finger that comes down at an edge is a swipe on its way, not the button
+#endif
+#ifdef RAOUL_CIRCLES
+    if (circle >= 0) talk = circle == 2, held = true;  // the right one talks on every page; none is a long press
 #endif
     if (!moved && talk && millis() - since > 220) {
       talking = true;
@@ -405,7 +432,7 @@ static void handle(char type, uint8_t *buf, uint32_t len, int from) {
     case 'C': if (charFrame(buf, len)) uiRedress(); break;
     case 'Q':
       ringFlush = true;
-#ifdef RAOUL_FNK
+#ifdef RAOUL_TOUCHUI
       noteHalt();
 #endif
       break;
@@ -420,7 +447,7 @@ static void handle(char type, uint8_t *buf, uint32_t len, int from) {
     case 'G': uiPhoto(buf, len); break;
     case 'D': sdStore(buf, len); break;
     case 'J': sdPlay((char *)buf, uiVolume, queueAudio); break;
-#ifdef RAOUL_FNK
+#ifdef RAOUL_TOUCHUI
     case 'n': notesCommand((char *)buf); break;  // "play last", "delete all": the voice notes on the card
 #endif
     case 'm': if (len) uiMuted = buf[0]; break;  // the hub's mic: marked on the face (and the quick settings)
@@ -429,14 +456,14 @@ static void handle(char type, uint8_t *buf, uint32_t len, int from) {
     case 'X': sendFrame('X', (const uint8_t *)uiShadow(), SCREEN_W * SCREEN_H * 2); break;
     case 'W':  // a whiteboard card begins "RB" and its version, a byte no Wi-Fi name begins with after them
       if (len >= 3 && buf[0] == 'R' && buf[1] == 'B' && buf[2] < ' ') {
-#ifdef RAOUL_FNK
+#ifdef RAOUL_TOUCHUI
         boardCard(buf, len);
 #endif
       } else if (from == 1) {
         linkProvision((char *)buf);
       }
       break;
-#ifdef RAOUL_FNK
+#ifdef RAOUL_TOUCHUI
     case 'w': boardPicture(buf, len); break;
     case 'k': boardClock((char *)buf); break;
 #ifdef RAOUL_SHOTS
@@ -458,7 +485,7 @@ static void handle(char type, uint8_t *buf, uint32_t len, int from) {
                        played, junk, up ? WiFi.localIP().toString().c_str() : wifiSsid.length() ? "joining" : "off",
                        up ? (int)WiFi.RSSI() : 0, millis() / 1000, (int)esp_reset_reason(), level, mv, charging, (unsigned)charId);
       n = constrain(n, 0, (int)sizeof(s) - 1);  // snprintf says what it would have written: never more than s holds
-#ifdef RAOUL_FNK
+#ifdef RAOUL_TOUCHUI
       char sounds[260], icons[160];
       sounds[0] = icons[0] = 0;
       // a card that fails here is dropped and tried again later (card.h, sdTick); this never mounts it
@@ -520,7 +547,7 @@ void loop() {
   }
   offlineFace();
   uiTick();
-#ifdef RAOUL_FNK
+#ifdef RAOUL_TOUCHUI
   notesTick();
 #endif
   delay(2);

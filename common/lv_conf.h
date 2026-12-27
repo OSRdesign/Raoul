@@ -2,7 +2,7 @@
 #define LV_CONF_H
 #define LV_COLOR_DEPTH 16
 #define LV_COLOR_16_SWAP 1
-#ifdef RAOUL_FNK  // the launcher, the Clock app and the scenes need more than 64 KB; the pool is in PSRAM
+#ifdef RAOUL_TOUCHUI  // the launcher, the Clock app and the scenes need more than 64 KB; the pool is in PSRAM
 #define LV_MEM_SIZE (256U * 1024U)
 #else
 #define LV_MEM_SIZE (64U * 1024U)

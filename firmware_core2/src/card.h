@@ -254,9 +254,19 @@ static void sdPlay(const char *name, int volume, void (*queue)(const uint8_t *, 
   if (done + 1 < size) sdFail("read");  // it stopped before the end (an odd last byte is never played)
 }
 #else
+// No card on the Core2 (its slot is not used): sdOk stays false, so the Notes app (notes.h, whose every use of the card
+// waits for sdOk) finds none, as the Freenove board does without one.
+#include <SD_MMC.h>
 static bool sdOk = false;
 static uint32_t sdMB = 0;
 static int sdLines = 0;
+static volatile bool noteDirty = false;
+struct SdLock {
+  SdLock() {}
+};
+static void sdFail(const char *) {}
+static bool sdAnswers(const char *) { return false; }
+static void sdWake() {}
 static void sdBegin() {}
 static void sdStore(const uint8_t *, uint32_t) {}
 static int sdList(char *, size_t, const char * = "sounds") { return 0; }

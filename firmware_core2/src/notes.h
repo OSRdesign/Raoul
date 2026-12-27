@@ -1,10 +1,10 @@
-// Voice notes (Freenove board). The hub hears a note, and sends its sound and its words to the SD card ('D');
-// from then on the board lists, plays and deletes them by itself. A note is two small files in /raoul/notes:
+// Voice notes (touch UI; the Freenove board only has the SD card, card.h). The hub hears a note, and sends its sound
+// and its words to the SD card ('D'); from then on the board lists, plays and deletes them by itself. A note is two small files in /raoul/notes:
 //   <id>.raw  16 kHz s16 mono sound            <id>.txt  one byte, "1" not heard yet or "0" heard, then the words
 // The id is "n" and the time (seconds, local) in base 36, so a sort by name is a sort by time.
 #pragma once
 
-#ifdef RAOUL_FNK
+#ifdef RAOUL_TOUCHUI
 struct Note { char id[8]; bool fresh; uint16_t secs; char text[164]; };
 static const int MAX_NOTES = 40;
 static Note notes[MAX_NOTES];

@@ -1,11 +1,11 @@
-// The big character's screen on the Freenove board (PAGE_FACE): a mini Raoul for each Claude session round him, in
+// The big character's screen in the touch UI (PAGE_FACE): a mini Raoul for each Claude session round him, in
 // the session's own colour (the hub's number for it), with its agents as smaller ones in a row towards him.
 // Working sessions hop, idle ones sit dim, ended ones fade and leave. The counts take his top line.
 // A session that finishes sends him an envelope: he takes it, opens it, reads it and jumps for joy, with his own
 // frames (speak, done) moved and zoomed, and the paper, the tick, the confetti and the stars drawn here.
 // Whoever he is, the minis are Raoul: shrunk once at start from the built-in frames, one copy per colour (16 KB of
 // PSRAM). Every object is made once (swarmBegin, swarmFront) and only shown, hidden and moved from uiTick.
-// Included by ui.h, Freenove only.
+// Included by ui.h, touch UI only.
 #pragma once
 
 static const int SWARM_SLOTS = 5, SWARM_AGENTS = 9, AGENTS_EACH = 3, FLYERS = 3, HUES = 6, MAIL_MAX = 6;
@@ -18,7 +18,7 @@ static const uint16_t HUE_DEG[HUES] = {209, 137, 299, 43, 252, 349};  // blue, g
 static const int HOLD_X = 160, HOLD_Y = 116, LAND_DX = 32, LAND_Y = 94, MORE_CX = 284, MORE_CY = 176;
 static const uint32_t FLY_MS = 700, TINY_MS = 550, LAUNCH_GAP = 250, TAKE_MS = 400, OPEN_MS = 600, READ_MS = 600,
                       TICK_AT = 250, PARTY_MS = 800, JUMP_MS = 560, CONFETTI_MS = 1500, GONE_MS = 3000, HOP_MS = 700;
-static const uint32_t FACE_BG = 0x07090D, PAPER = 0xF5F0E4, GOLD = 0xFFE278;
+static const uint32_t FACE_BG = 0x07090D, PAPER = 0xF5F0E4, SWARM_GOLD = 0xFFE278;
 
 // ---- the minis: Raoul's idle frame, cut to his outline, shrunk, turned to each colour
 static lv_img_dsc_t miniDsc[HUES], agentDsc[HUES];
@@ -229,7 +229,7 @@ static void swarmFront(lv_obj_t *scr) {
   tickLine = lineObj(scr, TICK_PTS, 3, 3, 0x78E696);
   lv_obj_set_pos(tickLine, HOLD_X - 8, HOLD_Y);
   for (int i = 0; i < 4; i++) {
-    star[i] = lineObj(scr, STAR_PTS, 5, 3, GOLD);
+    star[i] = lineObj(scr, STAR_PTS, 5, 3, SWARM_GOLD);
     lv_obj_set_pos(star[i], STAR_X[i] - 7, STAR_Y[i] - 7);
   }
   batchChip = chip(scr, 0xEBEEF5, &batchText);
@@ -550,7 +550,7 @@ static void seqNext(int phase, uint32_t now) {
     show(warmGlow, false);
     show(batchChip, false);
     lv_label_set_text(titleText, uiFrench ? "Termin\xC3\xA9 !" : "Done!");
-    lv_obj_set_style_text_color(titleText, lv_color_hex(GOLD), 0);
+    lv_obj_set_style_text_color(titleText, lv_color_hex(SWARM_GOLD), 0);
     lv_label_set_text(bodyText, heldBody);
     if (!(charFlags & CHAR_NO_CONFETTI)) {  // confetti from his middle, and four stars round him
       static const uint32_t colors[] = {0xFFD640, 0x5ADC78, 0x5AA9FF, 0xFF8CC8, 0xFF5050, 0xDE7C5A};

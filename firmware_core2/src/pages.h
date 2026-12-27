@@ -1,5 +1,6 @@
 // The screens beside the face, on a touch board: clock, sessions and agents, settings. Swipe sideways to change.
-// The Freenove board has a home instead (launch.h), its apps are these pages, and swipes from the edges lead around.
+// The touch UI (RAOUL_TOUCHUI, both boards) has a home instead (launch.h), its apps are these pages, and swipes from
+// the edges lead around.
 // Included by ui.h. The touch task only reports gestures (uiGesture); everything is drawn from the loop task.
 #pragma once
 #include <Preferences.h>
@@ -10,7 +11,7 @@
 static void uiSend(const char *text);  // to the hub (main.cpp)
 
 enum Page { PAGE_FACE, PAGE_CLOCK, PAGE_SESSIONS, PAGE_HOME,
-#ifdef RAOUL_FNK
+#ifdef RAOUL_TOUCHUI
             PAGE_NOTES,   // voice notes kept on the SD card
             PAGE_LAUNCH,  // the home: Raoul, the time and the apps (launch.h)
             PAGE_ALARMS,  // the Clock app: alarms, timers, a stopwatch (clock.h)
@@ -19,7 +20,7 @@ enum Page { PAGE_FACE, PAGE_CLOCK, PAGE_SESSIONS, PAGE_HOME,
             PAGE_SETTINGS, PAGES };
 // G_HOME, G_BACK and G_SHADE are swipes that start at an edge of the screen; G_DRAG, a finger still moving over the
 // quick settings, the ring's knob, one of the Clock app's wheels or a whiteboard card; G_DROP, the finger on a wheel
-// or a card lifted, with how fast it went along it (Freenove board only)
+// or a card lifted, with how fast it went along it (touch UI only)
 enum Gesture : uint8_t { G_TAP, G_LONG, G_LEFT, G_RIGHT, G_UP, G_DOWN, G_HOME, G_BACK, G_SHADE, G_DRAG, G_DROP };
 struct Touched { uint8_t kind; int16_t x, y, x0, y0, v; };  // x0, y0: where a swipe started; v: px/s along the wheel (G_DROP)
 
@@ -28,14 +29,14 @@ static volatile bool uiDark = false, uiFinger = false;
 static volatile uint32_t uiActive = 0;  // the last touch, or the last time Raoul had something to say
 static QueueHandle_t touchQueue;
 
-#ifdef RAOUL_FNK
+#ifdef RAOUL_TOUCHUI
 // A swipe that starts this close to an edge belongs to the system, whatever page is up:
 // up from the bottom goes home, right from the left goes back, down from the top pulls the quick settings.
 static const int EDGE_TOP = 16, EDGE_BOTTOM = 224, EDGE_LEFT = 14;
 static bool uiEdge(int x, int y) { return x >= 0 && y >= 0 && (y < EDGE_TOP || y >= EDGE_BOTTOM || x < EDGE_LEFT); }
 #endif
 
-#ifdef RAOUL_FNK
+#ifdef RAOUL_TOUCHUI
 // On Raoul's face and the home nothing scrolls up and down, so there a vertical swipe may set off well clear of the
 // edge (the bottom and top 56 px) and still go home or pull the quick settings. Everywhere else, and over a card, the
 // quick settings or the ring, only the 16 px edge does, as a list or a wheel there turns with the same swipe.
@@ -48,7 +49,7 @@ static bool uiWideEdge() { return (uiPage == PAGE_FACE || uiPage == PAGE_LAUNCH)
 
 // called from the touch task; x0, y0 is where the finger came down, for a swipe
 static void uiGesture(uint8_t kind, int x, int y, int x0 = -1, int y0 = -1, int v = 0) {
-#ifdef RAOUL_FNK
+#ifdef RAOUL_TOUCHUI
   int wide = uiWideEdge() ? EDGE_WIDE : 0;
   if (kind == G_UP && y0 >= (wide ? SCREEN_H - wide : EDGE_BOTTOM)) kind = G_HOME;
   else if (kind == G_DOWN && y0 >= 0 && y0 < (wide ? wide : EDGE_TOP)) kind = G_SHADE;
@@ -58,7 +59,7 @@ static void uiGesture(uint8_t kind, int x, int y, int x0 = -1, int y0 = -1, int 
   xQueueSend(touchQueue, &t, 0);
 }
 
-#ifdef RAOUL_FNK
+#ifdef RAOUL_TOUCHUI
 static volatile bool shadeOpen = false;  // the quick settings are down (shade.h): every touch is theirs
 static bool uiShadeUp() { return shadeOpen; }
 static volatile bool clockRinging = false;  // an alarm or a timer rings (clock.h): over everything, every touch is its own
@@ -104,7 +105,7 @@ static char *field(char *&p, char sep) {
   return start;
 }
 
-#ifdef RAOUL_FNK
+#ifdef RAOUL_TOUCHUI
 static void swarmRows();  // the minis round the big character take the new rows (swarm.h)
 #endif
 
@@ -126,7 +127,7 @@ static void uiOverview(char *msg) {
     r.hue = *line ? constrain(atoi(line), 0, 99) : -1;
   }
   if (scrolled >= rowCount) scrolled = 0;
-#ifdef RAOUL_FNK
+#ifdef RAOUL_TOUCHUI
   swarmRows();
 #endif
 }
@@ -173,7 +174,7 @@ static void uiCatalog(char *msg) {
 static Preferences uiStore;
 static bool uiFlip = false;
 static int clockMin = 1;  // minutes of quiet before the clock; 0: never
-static bool uiNightMode = true;  // off: no dim, red home at night (the Freenove Settings has the switch)
+static bool uiNightMode = true;  // off: no dim, red home at night (the touch UI's Settings has the switch)
 
 // ---- widgets
 static lv_obj_t *pageBox[PAGES], *clockText, *dateText, *miniMascot, *cardRow, *workDot, *workText, *timerText;
@@ -184,7 +185,7 @@ struct TileView { lv_obj_t *box, *dot, *name, *state; };
 static TileView tileView[MAX_TILES];
 struct PickView { lv_obj_t *box, *tick, *name; };
 static PickView pickView[PICK_ROWS];
-#ifdef RAOUL_FNK
+#ifdef RAOUL_TOUCHUI
 static const int NOTE_ROWS = 3;  // the Rec button has the bottom
 struct NoteRowView { lv_obj_t *box, *dot, *text, *when, *secs, *play; };
 static NoteRowView noteRow[NOTE_ROWS];
@@ -276,7 +277,7 @@ static int saidCount = 0;
 
 static void both(lv_obj_t *label, const char *en, const char *fr) { said[saidCount++] = {label, en, fr}; }
 
-#ifndef RAOUL_FNK  // the Freenove board has its volume and brightness in the quick settings (shade.h)
+#ifndef RAOUL_TOUCHUI  // the touch UI has its volume and brightness in the quick settings (shade.h)
 static void slider(lv_obj_t *page, int y, const char *en, const char *fr, lv_obj_t *&fill, lv_obj_t *&knob) {
   lv_obj_t *card = panel(page, 8, y, 304, 46, 0x181C24);
   both(words(card, &font16, 0xEBEEF5, 10, 13, 90, ""), en, fr);
@@ -298,7 +299,7 @@ static void levels(lv_obj_t *fill, lv_obj_t *knob, int percent) {
 #endif
 
 // the three tiles of the settings: flip, screen off, power off
-#ifdef RAOUL_FNK
+#ifdef RAOUL_TOUCHUI
 // clear of the edge gestures (top and bottom 16 px): tiles 28-116, the idle minutes 124-168, night mode 176-220
 static const int SET_TILE_Y = 28, SET_TILE_H = 88, SET_IDLE_Y = 124, SET_IDLE_H = 44, SET_NIGHT_Y = 176, SET_NIGHT_H = 44;
 static lv_obj_t *nightSwitch, *nightKnob;
@@ -315,7 +316,7 @@ static void tile(lv_obj_t *page, int x, const char *en, const char *fr, const ch
 }
 
 static void clockEvery() {
-#ifdef RAOUL_FNK  // after the quiet minutes the board goes back to its home
+#ifdef RAOUL_TOUCHUI  // after the quiet minutes the board goes back to its home
   if (!clockMin) return lv_label_set_text(idleText, uiFrench ? "accueil : jamais  ·  toucher" : "home: never  ·  tap to change");
   lv_label_set_text_fmt(idleText, uiFrench ? "accueil après %d min  ·  toucher" : "home after %d min  ·  tap to change", clockMin);
 #else
@@ -324,7 +325,7 @@ static void clockEvery() {
 #endif
 }
 
-#ifdef RAOUL_FNK
+#ifdef RAOUL_TOUCHUI
 // the night mode switch, 56x34: lavender with a dark knob on the right when on, grey with its knob on the left when off
 static void nightDraw() {
   lv_obj_set_style_bg_color(nightSwitch, lv_color_hex(uiNightMode ? 0xB0C4FF : 0x2D3442), 0);
@@ -370,7 +371,7 @@ static void timeText(char *hm, char *date, size_t n) {
   snprintf(date, n, "%s %d %s", DAYS[uiFrench][tm.tm_wday], tm.tm_mday, MONTHS[uiFrench][tm.tm_mon]);
 }
 
-#ifdef RAOUL_FNK
+#ifdef RAOUL_TOUCHUI
 #include "launch.h"
 #include "shade.h"
 #include "clock.h"
@@ -382,14 +383,14 @@ static void pagesBegin() {
   uiStore.begin("raoul-ui");
   uiFlip = uiStore.getBool("flip", false);
   clockMin = uiStore.getInt("clock", 1);
-#ifdef RAOUL_FNK
+#ifdef RAOUL_TOUCHUI
   uiNightMode = uiStore.getBool("night", true);
 #endif
   if (uiFlip) M5.Display.setRotation(3);
 
   for (int i = 1; i < PAGES; i++) {
     pageBox[i] = panel(lv_scr_act(), 0, 0, SCREEN_W, SCREEN_H, 0x07090D, 0);
-#ifndef RAOUL_FNK  // the Freenove board goes through its home instead of round the pages
+#ifndef RAOUL_TOUCHUI  // the touch UI goes through its home instead of round the pages
     for (int d = 0; d < PAGES; d++)
       panel(pageBox[i], 137 + d * 13, 230, d == i ? 6 : 4, d == i ? 6 : 4, d == i ? 0xEBEEF5 : 0x464C5A, 3);
 #endif
@@ -443,7 +444,7 @@ static void pagesBegin() {
     show(v.box, false);
   }
 
-#ifdef RAOUL_FNK
+#ifdef RAOUL_TOUCHUI
   p = pageBox[PAGE_NOTES];
   words(p, &font16, 0xEBEEF5, 10, 6, 100, "Notes");
   notesCount = words(p, &font14, 0x8C94A5, 72, 8, 150, "");
@@ -496,14 +497,14 @@ static void pagesBegin() {
   p = pageBox[PAGE_SETTINGS];
   both(words(p, &font16, 0xEBEEF5, 10, 6, 120, ""), "Settings", "Réglages");
   if (sdOk) lv_label_set_text_fmt(words(p, &font14, 0x8C94A5, 120, 8, 112, "", LV_TEXT_ALIGN_RIGHT), "SD %u.%u GB", (unsigned)(sdMB / 1024), (unsigned)(sdMB % 1024 * 10 / 1024));
-#ifndef RAOUL_FNK
+#ifndef RAOUL_TOUCHUI
   slider(p, 28, "Volume", "Volume", volFill, volKnob);
   slider(p, 80, "Light", "Lumière", briFill, briKnob);
 #endif
   tile(p, 8, "Flip", "Tourner", "180°", "180°", 0xEBEEF5);
   tile(p, 112, "Screen", "Écran", "off", "éteindre", 0xEBEEF5);
   tile(p, 216, "Power", "Arrêt", "hold: off", "maintenir", 0xFF8A8A);
-#ifdef RAOUL_FNK
+#ifdef RAOUL_TOUCHUI
   lv_obj_t *idleCard = panel(p, 8, SET_IDLE_Y, 304, SET_IDLE_H, 0x181C24);
   idleText = words(idleCard, &font16, 0xEBEEF5, 0, (SET_IDLE_H - lv_font_get_line_height(&font16)) / 2, 304, "", LV_TEXT_ALIGN_CENTER);
   lv_obj_t *nightCard = panel(p, 8, SET_NIGHT_Y, 304, SET_NIGHT_H, 0x181C24);
@@ -524,7 +525,7 @@ static void pagesBegin() {
   lv_obj_set_style_bg_opa(statusBox, LV_OPA_TRANSP, 0);
   for (int i = 0; i < 4; i++) wifiBar[i] = panel(statusBox, i * 5, 13 - i * 3, 3, 5 + i * 3, 0x464C5A, 1);
   wifiUsb = words(statusBox, &font14, 0x8C94A5, 0, 2, 24, "");
-#ifdef RAOUL_FNK
+#ifdef RAOUL_TOUCHUI
   launchBegin();
   boardBegin();  // its card over every page, under the quick settings
   shadeBegin();  // over every page, under the question and the scenes
@@ -534,13 +535,13 @@ static void pagesBegin() {
 }
 
 static void uiTurnTo(int page) {
-#ifdef RAOUL_FNK
+#ifdef RAOUL_TOUCHUI
   if (uiPage == PAGE_ALARMS && page != PAGE_ALARMS) clockLeave();  // the editor saved, the page emptied
   else if (uiPage != PAGE_ALARMS && page == PAGE_ALARMS) clockEnter();
 #endif
   uiPage = page;
   picking = false;
-#ifdef RAOUL_FNK
+#ifdef RAOUL_TOUCHUI
   shadeClose();  // whatever turns the page takes the quick settings away
   if (page != PAGE_NOTES && noteOpened >= 0) noteClose();  // leaving the Notes: the sound stops
   if (page != PAGE_NOTES && noteRecording) noteRecording = false, uiSend("record stop");
@@ -549,7 +550,7 @@ static void uiTurnTo(int page) {
   for (int i = 1; i < PAGES; i++) show(pageBox[i], i == page);
 }
 
-#ifdef RAOUL_FNK
+#ifdef RAOUL_TOUCHUI
 // Home (up from the bottom edge) leaves whatever is open. Back (right from the left edge) first closes what is open
 // inside the page: a note, the recording, the Choose list, the alarm editor, the timer picker. On the home itself
 // both go to its first page.
@@ -574,13 +575,13 @@ static void uiWake() {
 // Raoul has something to show on his face: whatever page is up gives way.
 static void uiAttention() {
   uiWake();
-#ifdef RAOUL_FNK
+#ifdef RAOUL_TOUCHUI
   if (shadeOpen) shadeClose(), uiLight();
 #endif
   if (uiPage != PAGE_FACE) uiTurnTo(PAGE_FACE), uiLight();
 }
 
-#if defined(RAOUL_FNK) && defined(RAOUL_SHOTS)
+#if defined(RAOUL_TOUCHUI) && defined(RAOUL_SHOTS)
 // Screenshot builds only (-DRAOUL_SHOTS, never in a shipped image): frame 'g' from the hub (POST /nav, hubctl.py shots
 // goto) names a screen, and the board goes there as a finger would, through the same calls, so that what it shows is
 // what a user sees. Unknown names do nothing.
@@ -642,7 +643,7 @@ static bool uiNight() {
 
 // the page shown when nothing happens, at night: dim, red, without the signal and the battery
 static bool uiNightClock() {
-#ifdef RAOUL_FNK
+#ifdef RAOUL_TOUCHUI
   return uiPage == PAGE_LAUNCH && !shadeOpen && !boardOpen && uiNight();  // a card stays readable, as the quick settings
 #else
   return uiPage == PAGE_CLOCK && uiNight();
@@ -650,7 +651,7 @@ static bool uiNightClock() {
 }
 
 static void tapped(const Touched &t) {
-#ifdef RAOUL_FNK
+#ifdef RAOUL_TOUCHUI
   if (uiPage == PAGE_LAUNCH) return launchTapped(t);
   if (uiPage == PAGE_ALARMS) return clockTapped(t);
   if (uiPage == PAGE_BOARD) return boardListTapped(t);
@@ -682,7 +683,7 @@ static void tapped(const Touched &t) {
     }
     return;
   }
-#ifdef RAOUL_FNK
+#ifdef RAOUL_TOUCHUI
   if (uiPage == PAGE_NOTES) {
     sdWake();  // a card given up on is tried once more
     if (noteRecording) {  // any touch stops it
@@ -711,7 +712,7 @@ static void tapped(const Touched &t) {
       }
     return;
   }
-#ifndef RAOUL_FNK
+#ifndef RAOUL_TOUCHUI
   if (t.y < 128 && t.y >= 26) {  // the two sliders: - , the bar itself, +
     bool volume = t.y < 77;
     int now = volume ? uiVolume : uiBright, to;
@@ -735,7 +736,7 @@ static void tapped(const Touched &t) {
       uiDark = true;
       uiLight();
     }
-#ifdef RAOUL_FNK
+#ifdef RAOUL_TOUCHUI
   } else if (t.y >= SET_NIGHT_Y - 4 && t.y < SET_NIGHT_Y + SET_NIGHT_H + 4) {  // the night mode card, anywhere on it
     uiNightMode = !uiNightMode;
     uiStore.putBool("night", uiNightMode);
@@ -766,7 +767,7 @@ static void gestures() {
   Touched t;
   while (xQueueReceive(touchQueue, &t, 0)) {
     uiWake();
-#ifdef RAOUL_FNK
+#ifdef RAOUL_TOUCHUI
     if (alertEating && millis() - alertEating < 3000) {  // the finger that slid the ring away: until it lifts
       if (t.kind != G_DRAG) alertEating = 0;
       continue;
@@ -781,7 +782,7 @@ static void gestures() {
       sceneHide();
       continue;
     }
-#ifdef RAOUL_FNK
+#ifdef RAOUL_TOUCHUI
     if (shadeOpen) {  // the quick settings are down: the touch is theirs
       shadeTouched(t);
       if (t.kind != G_DRAG) uiLight();
@@ -800,7 +801,7 @@ static void gestures() {
 #endif
     if (picking && t.kind == G_UP) pickAt = min(pickAt + 4, max(pickCount - PICK_ROWS, 0));
     else if (picking && t.kind == G_DOWN) pickAt = max(pickAt - 4, 0);
-#ifdef RAOUL_FNK
+#ifdef RAOUL_TOUCHUI
     else if (t.kind == G_HOME || t.kind == G_BACK) uiBack(t.kind == G_HOME);
     else if (t.kind == G_SHADE) shadeShow();
     else if (uiPage == PAGE_LAUNCH && t.kind == G_LEFT) launchAt = min(launchAt + 1, LAUNCH_PAGES - 1);
@@ -815,7 +816,7 @@ static void gestures() {
 #endif
     else if (t.kind == G_UP && uiPage == PAGE_SESSIONS && scrolled < rowCount - 1) scrolled++;
     else if (t.kind == G_DOWN && uiPage == PAGE_SESSIONS && scrolled > 0) scrolled--;
-#ifdef RAOUL_FNK
+#ifdef RAOUL_TOUCHUI
     else if (t.kind == G_UP && uiPage == PAGE_NOTES && noteOpened < 0) noteAt = min(noteAt + 1, max(noteCount - NOTE_ROWS, 0));
     else if (t.kind == G_DOWN && uiPage == PAGE_NOTES && noteOpened < 0) noteAt = max(noteAt - 1, 0);
     else if ((t.kind == G_UP || t.kind == G_DOWN) && uiPage == PAGE_ALARMS) clockScroll(t.kind == G_UP ? 1 : -1);
@@ -897,7 +898,7 @@ static void drawSessions() {
   say(emptyText, rowCount ? "" : uiFrench ? "Aucune session au travail" : "No session at work");
 }
 
-#ifdef RAOUL_FNK
+#ifdef RAOUL_TOUCHUI
 // "Today 14:32", "Yesterday 09:10", "Mon 18 Dec": the id of a note is the time it was taken
 static void noteWhen(const Note &n, char *out, size_t size) {
   static const char *const DAYS[2][7] = {{"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"}, {"dim", "lun", "mar", "mer", "jeu", "ven", "sam"}};
@@ -1010,7 +1011,7 @@ static void drawHome() {
 
 static void drawStatus(bool hidden) {
   show(statusBox, !hidden && !uiBoardUp());  // a card's header has their place
-#ifdef RAOUL_FNK
+#ifdef RAOUL_TOUCHUI
   show(gestureBar, !hidden);
 #endif
   bool radio;
@@ -1027,12 +1028,12 @@ static void pagesTick(bool hidden) {
   static uint32_t last = 0;
   static uint8_t drawn = PAGE_FACE;
   gestures();
-#ifdef RAOUL_FNK
+#ifdef RAOUL_TOUCHUI
   clockTick();  // the alarms, the timers and the ring do not wait for the page
   boardTick();  // a card's scroll
 #endif
   if (sceneUp() && millis() > sceneUntil) sceneHide();
-#ifdef RAOUL_FNK
+#ifdef RAOUL_TOUCHUI
   // after a while of quiet the home comes back, on its first page
   bool away = uiPage != PAGE_LAUNCH || launchAt || shadeOpen;
   const uint8_t idle = PAGE_LAUNCH;
@@ -1042,13 +1043,13 @@ static void pagesTick(bool hidden) {
 #endif
   if (clockMin && !uiDark && away && !uiFinger && millis() - uiActive > clockMin * 60000u) {
     uiTurnTo(idle);
-#ifdef RAOUL_FNK
+#ifdef RAOUL_TOUCHUI
     launchAt = 0;
 #endif
     uiLight();
   }
   bool same = drawn == uiPage;
-#ifdef RAOUL_FNK
+#ifdef RAOUL_TOUCHUI
   static int drawnAt = 0;  // the page of the home: a swipe there shows at once
   same = same && drawnAt == launchAt;
   drawnAt = launchAt;
@@ -1057,12 +1058,12 @@ static void pagesTick(bool hidden) {
   last = millis();
   drawn = uiPage;
   drawStatus(hidden || uiNightClock());
-#ifdef RAOUL_FNK
+#ifdef RAOUL_TOUCHUI
   if (shadeOpen) shadeDraw();
 #endif
   if (uiPage == PAGE_CLOCK) drawClock();
   else if (uiPage == PAGE_SESSIONS) drawSessions();
-#ifdef RAOUL_FNK
+#ifdef RAOUL_TOUCHUI
   else if (uiPage == PAGE_NOTES) drawNotes();
   else if (uiPage == PAGE_LAUNCH) drawLaunch();
   else if (uiPage == PAGE_ALARMS) drawClockApp();
@@ -1074,7 +1075,7 @@ static void pagesTick(bool hidden) {
   } else if (uiPage == PAGE_SETTINGS) {
     for (int i = 0; i < saidCount; i++) say(said[i].label, uiFrench ? said[i].fr : said[i].en);
     clockEvery();
-#ifndef RAOUL_FNK
+#ifndef RAOUL_TOUCHUI
     levels(volFill, volKnob, uiVolume);
     levels(briFill, briKnob, uiBright);
 #endif

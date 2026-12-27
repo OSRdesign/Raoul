@@ -1,7 +1,7 @@
-// The quick settings of the Freenove board: down from the top edge, over whatever page is up. Two toggles (the Wi-Fi,
+// The quick settings of the touch UI: down from the top edge, over whatever page is up. Two toggles (the Wi-Fi,
 // to see; the mic, to mute), the volume and the brightness, a handle. Up anywhere on it, a tap under it or on the
 // handle, home or back close it; while it is down every touch is its own. It is the only place for the volume and
-// the brightness. Included by pages.h (Freenove only), after the helpers it draws with.
+// the brightness. Included by pages.h (touch UI only), after the helpers it draws with.
 #pragma once
 
 static const int SHADE_H = 190, SHADE_R = 20;                       // what shows; the top corners stay above the glass
