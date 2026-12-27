@@ -173,7 +173,7 @@ talk. On the FNK0104B the launcher described above replaces this navigation, and
   "Set my location to Lille" changes the home city; without one, the server's position comes from its internet
   address (ipwho.is). open-meteo.com is told a position rounded to about 10 km, and the names of cities you ask about.
   The pictures live on the board's SD card, which the hub fills.
-* **Notes** (FNK0104B with an SD card): say "take a note: call the plumber", or "take a note" and then the note. The
+* **Notes** (a touch board with an SD card): say "take a note: call the plumber", or "take a note" and then the note. The
   hub writes it down, and sends the sound and the words to the card; nothing is kept on the server. The Notes page lists
   them (a dot marks those you have not heard); tap one to hear it again, with Pause, Delete and Back. By voice: "any
   notes?" (reads the new ones), "play the last note", "delete this note", "delete all my notes" (asks first). Forty

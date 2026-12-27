@@ -1,6 +1,6 @@
-// The SD card (Freenove FNK0104B). The hub keeps Raoul's short sounds and the weather icons on it ('D'), and the board
-// plays or draws them itself ('J', and the scenes): nothing to stream, so they start at once and cost no Wi-Fi.
-// Only /raoul is ever written.
+// The SD card, on both boards. The hub keeps Raoul's short sounds and the weather icons on it ('D'), and the board
+// plays or draws them itself ('J', and the scenes): nothing to stream, so they start at once and cost no Wi-Fi. The
+// voice notes live there too (notes.h). Only /raoul is ever written.
 //
 // A card that misbehaves must not take the board down with it:
 // - every use of the card holds sdLock (one recursive mutex) and checks sdOk first;
@@ -9,15 +9,88 @@
 // - a card that cannot be mounted is tried again after 5 s, then after 30 s, then not until the Notes are touched
 //   (sdWake) or the board starts again. Each failed mount runs the SD driver through its error paths (time-outs, data
 //   that arrives after the driver gave up on it), and a card re-initialised over and over that way corrupted the heap.
+//
+// Two drivers, one for each board; all the rest of this file, and notes.h, is the same for both. sdFs is the driver's
+// fs::FS (open, remove, mkdir, exists; its File reads, writes, seeks and lists alike), sdDriverBegin() mounts the card
+// with so many data lines, sdFs.end() unmounts it, sdFs.totalBytes() is its size.
+// - Freenove FNK0104B: SD_MMC, the S3's own SD host, four data lines (one, on a card that will not do four).
+// - M5Stack Core2: the Arduino SD library over SPI (CS GPIO 4, SCK 18, MISO 38, MOSI 23), on the screen's bus.
+//   How the two share it:
+//   * M5GFX (0.2.36, lgfx/v1/platforms/esp32/common.inl, spi::init) drives the screen on VSPI (SPI3_HOST) through
+//     the Arduino SPI object itself: it calls SPI.begin(18, 38, 23) and keeps SPI.bus(). The SD library is handed
+//     that same SPI, so the screen and the card take one and the same lock, the bus mutex of esp32-hal-spi: the
+//     screen's startWrite() through spiSimpleTransaction(), each of the card's commands and sectors through
+//     SPI.beginTransaction(). Whoever holds it sets the clock and the mode it needs; M5GFX gives the bus back in full
+//     duplex, for the card (Bus_SPI::endTransaction).
+//   * Each has its own chip select: the screen's (GPIO 5) is up whenever M5GFX lets go of the bus; the card's (4) is
+//     driven up from the first mount on (sdThere), and down only inside a card transaction.
+//   * One never waits for the other in the middle of a transfer. LVGL flushes from lv_timer_handler() in loop() (ui.h,
+//     flushCb: startWrite, pushImage, endWrite, which waits for the last byte to go before it lets go), and every use
+//     of the card is in loop() too (the frames, notesTick, sdTick, the scenes' icons, the pages' taps), between two
+//     flushes. No use of the card may ever come between a startWrite() and its endWrite(): the bus mutex is not
+//     recursive, the card would wait for it forever.
+//   * An empty slot is found so in a millisecond (sdThere: one GO_IDLE_STATE), not by the library's time-outs (a
+//     second or so at each try): it costs nothing at boot nor at the later tries, and is not logged.
 #pragma once
+#include <esp_log.h>
+
+// The driver's header goes through a macro, and each env's lib_deps names its library (platformio.ini): the library
+// finder reads every #include whatever #ifdef is around it, and would build and link both drivers into both images.
+#ifdef RAOUL_FNK
+#define RAOUL_SD_DRIVER <SD_MMC.h>
+#else
+#define RAOUL_SD_DRIVER <SD.h>
+#endif
+#include RAOUL_SD_DRIVER
 
 #ifdef RAOUL_FNK
-#include <SD_MMC.h>
-#include <esp_log.h>
+static fs::SDMMCFS &sdFs = SD_MMC;
+static const int SD_LINES[] = {4, 1};  // data lines tried, best first
+static const bool sdSlotEmpty = false;  // its host cannot tell an empty slot from a card that does not answer
+
+static bool sdDriverBegin(int lines) {
+  if (lines == 4) SD_MMC.setPins(38, 40, 39, 41, 48, 47);  // clock, command, data 0..3
+  else SD_MMC.setPins(38, 40, 39);
+  return SD_MMC.begin("/sdcard", lines == 1, false, 20000);  // never formats
+}
+#else
+#include <SPI.h>
+static fs::SDFS &sdFs = SD;
+static const int SD_LINES[] = {1};  // SPI: one each way
+static const int SD_CS = 4;
+static bool sdSlotEmpty = false;  // the last try found nobody in the slot: not a card gone wrong, nothing to log
+
+// Is there a card? One answers GO_IDLE_STATE (CMD0) with "idle" (0x01) within 8 bytes; an empty slot never does.
+static bool sdThere() {
+  static const uint8_t CMD0[] = {0x40, 0, 0, 0, 0, 0x95};
+  pinMode(SD_CS, OUTPUT);
+  digitalWrite(SD_CS, HIGH);
+  uint8_t r = 0xFF;
+  SPI.beginTransaction(SPISettings(400000, MSBFIRST, SPI_MODE0));  // the bus mutex, as the SD library takes it
+  for (int tries = 0; tries < 2 && r != 0x01; tries++) {
+    for (int i = 0; i < 10; i++) SPI.transfer(0xFF);  // 80 clocks unselected: a card just put in wakes up
+    digitalWrite(SD_CS, LOW);
+    SPI.transfer(0xFF);
+    for (uint8_t b : CMD0) SPI.transfer(b);
+    r = 0xFF;
+    for (int i = 0; i < 9 && (r & 0x80); i++) r = SPI.transfer(0xFF);
+    digitalWrite(SD_CS, HIGH);
+    SPI.transfer(0xFF);  // the card lets go of MISO
+  }
+  SPI.endTransaction();
+  return r == 0x01;
+}
+
+static bool sdDriverBegin(int) {
+  SPI.begin(18, 38, 23);  // M5GFX began it on these pins already, and then this does nothing: never the defaults
+  sdSlotEmpty = !sdThere();
+  return !sdSlotEmpty && SD.begin(SD_CS, SPI, 25000000, "/sdcard");  // never formats (the library's default)
+}
+#endif
 
 static bool sdOk = false;  // mounted, and answering: whoever uses the card checks it, under sdLock
 static uint32_t sdMB = 0;
-static int sdLines = 0;  // data lines that work: 4, or 1 on a card that will not do four
+static int sdLines = 0;  // data lines that work: 4, or 1 on a card that will not do four (and always 1 over SPI)
 static const char *FOLDERS[] = {"sounds", "icons", "notes", "notes"};
 static const char *ENDINGS[] = {".raw", ".bin", ".raw", ".txt"};
 static volatile bool noteDirty = false;  // a note's words arrived: the Notes page must read the folder again
@@ -74,7 +147,7 @@ static void sdFail(const char *what) {
 static bool sdAnswers(const char *what) {
   SdLock lock;
   if (!sdOk) return false;
-  File d = SD_MMC.open("/raoul");
+  File d = sdFs.open("/raoul");
   if (d && d.isDirectory()) return true;
   sdFail(what);
   return false;
@@ -85,40 +158,41 @@ static void sdPlan() {
   sdTries++;
   uint32_t wait = sdTries == 1 ? 5000 : sdTries == 2 ? 30000 : 0;
   sdRetryAt = wait ? (millis() + wait) | 1 : 0;
+  if (sdSlotEmpty) return;  // the Core2 saw nobody in the slot
   if (wait) SD_LOG("no card, or it does not answer: next try in %u s", (unsigned)(wait / 1000));
   else SD_LOG("no card, or it does not answer: no more tries until the Notes are touched");
 }
 
 static bool sdFolder(const char *path) {  // there, or made
-  File d = SD_MMC.open(path);
+  File d = sdFs.open(path);
   if (d && d.isDirectory()) return true;
   d.close();
-  if (!SD_MMC.mkdir(path)) return false;
-  d = SD_MMC.open(path);
+  if (!sdFs.mkdir(path)) return false;
+  d = sdFs.open(path);
   return d && d.isDirectory();
 }
 
 static bool sdMountWith(int lines) {
-  if (lines == 4) SD_MMC.setPins(38, 40, 39, 41, 48, 47);  // clock, command, data 0..3
-  else SD_MMC.setPins(38, 40, 39);
-  if (!SD_MMC.begin("/sdcard", lines == 1, false, 20000)) return false;  // never formats
+  if (!sdDriverBegin(lines)) return false;
   bool ok = sdFolder("/raoul");
   for (const char *f : FOLDERS) {
     char dir[24];
     snprintf(dir, sizeof(dir), "/raoul/%s", f);
     ok = ok && sdFolder(dir);
   }
-  if (!ok) SD_MMC.end();  // mounted, but it does not read: as good as none
+  if (!ok) sdFs.end();  // mounted, but it does not read: as good as none
   return ok;
 }
 
 // only ever called with nothing mounted and nothing open on the card
 static bool sdMount() {
   SdLock lock;
-  SD_MMC.end();  // clears whatever an attempt left half done
-  sdLines = sdMountWith(4) ? 4 : sdMountWith(1) ? 1 : 0;
+  sdFs.end();  // clears whatever an attempt left half done
+  sdLines = 0;
+  for (int lines : SD_LINES)
+    if (!sdLines && sdMountWith(lines)) sdLines = lines;
   sdOk = sdLines > 0;
-  sdMB = sdOk ? SD_MMC.totalBytes() / (1024 * 1024) : 0;
+  sdMB = sdOk ? sdFs.totalBytes() / (1024 * 1024) : 0;
   if (!sdOk) return false;
   sdMountedAt = millis();
   noteDirty = true;  // the Notes page reads the folder
@@ -137,7 +211,7 @@ static void sdTick() {
   if (sdBroken) {
     sdBroken = false;
     notesCardGone();
-    SD_MMC.end();
+    sdFs.end();
     sdMB = 0;
     sdLines = 0;
     noteDirty = true;  // the Notes page empties
@@ -181,7 +255,7 @@ static void sdStore(const uint8_t *buf, uint32_t len) {
   size_t n = strnlen(name, len - 1);
   char path[48];
   if (n + 2 > len || !cardPath(name, path)) return;
-  File f = SD_MMC.open(path, buf[0] ? FILE_APPEND : FILE_WRITE);  // its folder is there: this cannot fail on a good card
+  File f = sdFs.open(path, buf[0] ? FILE_APPEND : FILE_WRITE);  // its folder is there: this cannot fail on a good card
   if (!f) return sdFail("open to write");
   size_t want = len - n - 2;
   bool whole = f.write(buf + n + 2, want) == want;
@@ -198,7 +272,7 @@ static int sdList(char *out, size_t room, const char *folder = "sounds") {
   if (!sdOk || room < 48) return 0;
   char path[24];
   snprintf(path, sizeof(path), "/raoul/%s", folder);
-  File dir = SD_MMC.open(path);
+  File dir = sdFs.open(path);
   if (!dir || !dir.isDirectory()) return sdFail("list"), 0;  // made at the mount
   for (File f = dir.openNextFile(); f && n < (int)room - 40; f = dir.openNextFile()) {
     String name = f.name();
@@ -221,7 +295,7 @@ static uint8_t *sdLoad(const char *name, size_t *size) {
   char path[48];
   *size = 0;
   if (!sdOk || !cardPath(name, path)) return nullptr;
-  File f = SD_MMC.open(path);
+  File f = sdFs.open(path);
   if (!f) return sdAnswers("open"), nullptr;
   size_t n = f.size();
   if (!n || n > MOST) return nullptr;
@@ -241,7 +315,7 @@ static void sdPlay(const char *name, int volume, void (*queue)(const uint8_t *, 
   SdLock lock;
   char path[48];
   if (!sdOk || !cardPath(name, path)) return;
-  File f = SD_MMC.open(path);
+  File f = sdFs.open(path);
   if (!f) return void(sdAnswers("open"));
   static int16_t chunk[1024];
   int gain = constrain(volume, 5, 100);
@@ -253,23 +327,3 @@ static void sdPlay(const char *name, int volume, void (*queue)(const uint8_t *, 
   }
   if (done + 1 < size) sdFail("read");  // it stopped before the end (an odd last byte is never played)
 }
-#else
-// No card on the Core2 (its slot is not used): sdOk stays false, so the Notes app (notes.h, whose every use of the card
-// waits for sdOk) finds none, as the Freenove board does without one.
-#include <SD_MMC.h>
-static bool sdOk = false;
-static uint32_t sdMB = 0;
-static int sdLines = 0;
-static volatile bool noteDirty = false;
-struct SdLock {
-  SdLock() {}
-};
-static void sdFail(const char *) {}
-static bool sdAnswers(const char *) { return false; }
-static void sdWake() {}
-static void sdBegin() {}
-static void sdStore(const uint8_t *, uint32_t) {}
-static int sdList(char *, size_t, const char * = "sounds") { return 0; }
-static uint8_t *sdLoad(const char *, size_t *) { return nullptr; }
-static void sdPlay(const char *, int, void (*)(const uint8_t *, size_t)) {}
-#endif

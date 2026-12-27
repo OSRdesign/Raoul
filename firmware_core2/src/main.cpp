@@ -536,9 +536,7 @@ static void offlineFace() {
 }
 
 void loop() {
-#ifdef RAOUL_FNK
   sdTick();  // a card that went bad is unmounted here, where nothing has a file open; a planned retry is made here too
-#endif
   if (linkService()) heardHub = millis();
   for (int n = 0; n < 8; n++) {  // frames first, then a slice of screen time
     if (Serial.available()) readFrame(1);

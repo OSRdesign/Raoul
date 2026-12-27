@@ -1,4 +1,4 @@
-// Voice notes (touch UI; the Freenove board only has the SD card, card.h). The hub hears a note, and sends its sound
+// Voice notes (touch UI, on the SD card of either board: card.h, sdFs). The hub hears a note, and sends its sound
 // and its words to the SD card ('D'); from then on the board lists, plays and deletes them by itself. A note is two small files in /raoul/notes:
 //   <id>.raw  16 kHz s16 mono sound            <id>.txt  one byte, "1" not heard yet or "0" heard, then the words
 // The id is "n" and the time (seconds, local) in base 36, so a sort by name is a sort by time.
@@ -51,7 +51,7 @@ static void notesScan() {
   if (noteOpened >= 0 && noteOpened < noteCount) strlcpy(keep, notes[noteOpened].id, sizeof(keep));
   noteCount = noteNew = 0;
   noteDirty = false;
-  File dir = sdOk ? SD_MMC.open("/raoul/notes") : File();
+  File dir = sdOk ? sdFs.open("/raoul/notes") : File();
   if (!dir || !dir.isDirectory()) {
     sdFail("notes");  // made at the mount
     return notesNone();
@@ -73,7 +73,7 @@ static void notesScan() {
     Note &n = notes[i];
     char path[40];
     notePath(n, ".txt", path);
-    File t = SD_MMC.open(path);
+    File t = sdFs.open(path);
     if (!t) {
       sdFail("open");  // it was listed a moment ago
       break;
@@ -88,7 +88,7 @@ static void notesScan() {
     t.close();
     if ((size && first < 0) || got < want) sdFail("read");
     notePath(n, ".raw", path);
-    File s = SD_MMC.open(path);
+    File s = sdFs.open(path);
     if (s) n.secs = min((size_t)s.size() / 32000, (size_t)3600), s.close();
     noteNew += n.fresh;
   }
@@ -113,7 +113,7 @@ static void noteMarkHeard(Note &n) {
   if (!sdOk) return;
   char path[40];
   notePath(n, ".txt", path);
-  File t = SD_MMC.open(path, "r+");
+  File t = sdFs.open(path, "r+");
   if (!t) return sdFail("open to write");  // it was listed
   bool done = t.write((const uint8_t *)"0", 1) == 1;
   t.close();
@@ -129,7 +129,7 @@ static void notePlay(int i) {  // opens the note and starts it
   noteChain = chain;
   char path[40];
   notePath(notes[i], ".raw", path);
-  noteFile = sdOk ? SD_MMC.open(path) : File();
+  noteFile = sdOk ? sdFs.open(path) : File();
   if (!noteFile && sdOk) sdAnswers("open");
   noteSize = noteFile ? noteFile.size() : 0;
   noteOpened = i;
@@ -144,9 +144,9 @@ static void noteDelete(int i) {
   if (sdOk) {
     char path[40];
     notePath(notes[i], ".raw", path);
-    SD_MMC.remove(path);
+    sdFs.remove(path);
     notePath(notes[i], ".txt", path);
-    SD_MMC.remove(path);
+    sdFs.remove(path);
   }
   notesScan();
 }
@@ -185,9 +185,9 @@ static void notesCommand(const char *cmd) {
     for (int i = 0; i < n && sdOk; i++) {
       char path[40];
       notePath(notes[i], ".raw", path);
-      SD_MMC.remove(path);
+      sdFs.remove(path);
       notePath(notes[i], ".txt", path);
-      SD_MMC.remove(path);
+      sdFs.remove(path);
     }
     return notesScan();
   }
