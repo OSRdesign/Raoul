@@ -12,9 +12,8 @@ watch what it is doing and approve a command from across the desk.
 
 > **This is the `extra` branch: Raoul as a touch-screen companion.** On top of Raoul basic (`main`), the touch boards get
 > screens, apps and a whiteboard, described [below](#raoul-extra-a-touch-screen-companion-freenove-fnk0104b). It is
-> experimental: tried on one FNK0104B over Wi-Fi with one Home Assistant. The Core2 image (0.9.1) was checked on a Core2 for
-> touch, swipes, talking and the side button, but it has no launcher, Clock app or whiteboard. The web flasher offers
-> both extra images. Requirements, every screen and what has not been tried: [docs/FNK0104B.md](docs/FNK0104B.md).
+> experimental: tried on one FNK0104B over Wi-Fi with one Home Assistant. The Core2 image (0.9.2) has the same screens, and was
+> tried on one Core2: screens, swipes, the three circles, weather, the SD card, the Clock app and the whiteboard. The web flasher offers both extra images. Requirements, every screen and what has not been tried: [docs/FNK0104B.md](docs/FNK0104B.md).
 
 > **Early release.** The 0.6.0 firmware was tried on a Core2 and a LAFVIN board, each flashed by cable with its saved
 > settings kept. The new LAFVIN image was checked over USB; its Wi-Fi has not been tested. A full erase and flash from
