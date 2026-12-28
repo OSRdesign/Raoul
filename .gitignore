@@ -2,6 +2,7 @@
 token
 wifi.json
 wifi-core2.json
+wifi-*.json
 ha.json
 brain-mcp-*.json
 brain-prompt-*.txt

@@ -7,7 +7,10 @@ import hashlib, hmac, json, os, pathlib, select, socket
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 # each board has its own pairing
-FILE = pathlib.Path(__file__).parent / ("wifi-core2.json" if os.environ.get("RAOUL_BOARD") == "core2" else "wifi.json")
+# RAOUL_WIFI_FILE: the pairing of a second board on the same server (an M5Stack Core2 beside a Freenove board, which
+# both say RAOUL_BOARD=core2): its own file, so pairing one never overwrites the other
+FILE = pathlib.Path(__file__).parent / (os.environ.get("RAOUL_WIFI_FILE") or
+                                        ("wifi-core2.json" if os.environ.get("RAOUL_BOARD") == "core2" else "wifi.json"))
 PORT = 8766
 
 
