@@ -3,6 +3,7 @@
 It is one more session of the hub, named "home". It can search the web, show things on the screen, ask a
 question and take a photo. It has no shell and no file tools: anyone within earshot can talk to it.
 """
+import http.client
 import json
 import os
 import pathlib
@@ -87,8 +88,11 @@ def hub(path, timeout=120, **body):
     req = urllib.request.Request(
         "http://127.0.0.1:" + os.environ.get("RAOUL_PORT", "8765") + path, json.dumps({"session": SESSION, "name": "home", **body}).encode(),
         {"X-Raoul-Token": (HERE / "token").read_text(), "Content-Type": "application/json"})
-    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=timeout) as r:
-        return json.load(r)
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=timeout) as r:
+            return json.load(r)
+    except http.client.HTTPException as e:  # the hub died mid-answer: the loops retry on OSError, not on this
+        raise OSError(str(e))
 
 
 def private(path, text):
