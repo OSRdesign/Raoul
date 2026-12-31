@@ -455,6 +455,8 @@ class Voice:
         self.make_config = SynthesisConfig
         self.wear("raoul")
         self.lang = os.environ.get("RAOUL_LANG", "fr")  # what he listens for; switched by voice
+        if stt == "sherpa":  # read the model now: the first question must not wait for the SD card
+            self.sherpa_text(np.zeros(RATE // 2, np.float32))
 
     def transcribe(self, pcm):
         if self.remote:
@@ -478,21 +480,19 @@ class Voice:
         import sherpa_onnx
         if self.sherpa_lang != self.lang:  # one model in memory: the Pi has 415 MB
             self.sherpa = None
-            d = HERE / "models" / ("sherpa-onnx-streaming-zipformer-fr-2023-04-14" if self.lang == "fr"
-                                   else "sherpa-onnx-streaming-zipformer-en-20M-2023-02-17")
-            pick = lambda p: str(next(d.glob(p)))
+            d = HERE / "models" / f"sherpa-onnx-streaming-zipformer-{self.lang}-kroko-2025-08-06"  # 54 MB each
             self.sherpa = sherpa_onnx.OnlineRecognizer.from_transducer(
-                tokens=str(d / "tokens.txt"), encoder=pick("encoder*.int8.onnx"), decoder=pick("decoder*.int8.onnx"),
-                joiner=pick("joiner*.int8.onnx"), num_threads=4, sample_rate=RATE, decoding_method="greedy_search")
+                tokens=str(d / "tokens.txt"), encoder=str(d / "encoder.onnx"), decoder=str(d / "decoder.onnx"),
+                joiner=str(d / "joiner.onnx"), num_threads=4, sample_rate=RATE, decoding_method="greedy_search")
             self.sherpa_lang = self.lang
         stream = self.sherpa.create_stream()
         stream.accept_waveform(RATE, audio)
-        stream.accept_waveform(RATE, np.zeros(RATE // 2, np.float32))  # flush the last word
+        stream.accept_waveform(RATE, np.zeros(RATE, np.float32))  # flush the last words
         stream.input_finished()
         while self.sherpa.is_ready(stream):
             self.sherpa.decode_stream(stream)
         text = self.sherpa.get_result(stream)
-        return (text if isinstance(text, str) else text.text).lower().capitalize()
+        return text if isinstance(text, str) else text.text
 
     def wear(self, key):
         self.who = characters.CAST[key]

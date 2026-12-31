@@ -42,6 +42,9 @@ class LocalLink:
         self.player = None
         self.lock = threading.Lock()
         self.hat = self._open_hat()
+        self.face, self.shown = None, None  # the latest face asked for, and the picture on the glass
+        self.wake = threading.Event()
+        threading.Thread(target=self._screen, daemon=True).start()
         threading.Thread(target=self._mic, daemon=True).start()
         self._draw("idle", "Raoul", "", "", "0", "")
 
@@ -90,7 +93,7 @@ class LocalLink:
         elif kind == "F":
             self._draw(*(data.decode("utf-8", "replace").split("\t") + [""] * 6)[:6])
         elif kind == "L" and self.hat and len(data) == 3:
-            self.hat.set_rgb(*data)
+            self.hat.set_rgb(*(255 if v else 0 for v in data))  # dimming is a Python thread: steady colours do not flicker
         # everything else (cards, sounds on a card, clock, settings) is for boards with more in them
 
     # ---- sound
@@ -130,7 +133,8 @@ class LocalLink:
             sys.path.insert(0, os.environ.get("WHISPLAY_RUNTIME", os.path.expanduser("~/Whisplay/runtime")))
             from whisplay import WhisplayBoard
             hat = WhisplayBoard()
-            hat.set_backlight(70)
+            hat.set_backlight_mode(False)  # the driver's dimming is a Python thread toggling a pin: it flickers under load
+            hat.set_backlight(100)
             hat.on_button_press(lambda: self._send("B", b"\x01"))
             hat.on_button_release(lambda: self._send("B", b"\x00"))
             return hat
@@ -138,12 +142,24 @@ class LocalLink:
             print("Whisplay screen and button not available:", e, flush=True)
             return None
 
-    def _draw(self, state, title, body, top, seconds, dots):
-        if not self.hat:
-            return
+    def _draw(self, *face):
+        self.face = face  # the screen thread draws the newest one: faces arrive faster than the glass can take them
+        self.wake.set()
+
+    def _screen(self):
+        while not self.closing:
+            self.wake.wait()
+            self.wake.clear()
+            if self.hat and self.face:
+                pixels = rgb565(self._picture(*self.face))
+                if pixels != self.shown:  # the same picture again would only flicker
+                    self.hat.draw_image(0, 0, SCREEN[0], SCREEN[1], pixels)
+                    self.shown = pixels
+            time.sleep(0.1)
+
+    def _picture(self, state, title, body, top, seconds, dots):
         from PIL import Image, ImageDraw, ImageFont
-        bg = TINT.get(state, TINT["idle"])
-        im = Image.new("RGB", SCREEN, bg)
+        im = Image.new("RGB", SCREEN, TINT.get(state, TINT["idle"]))
         d = ImageDraw.Draw(im)
         big, small = ImageFont.truetype(FONTS.format("-Bold"), 30), ImageFont.truetype(FONTS.format(""), 18)
         d.text((SCREEN[0] // 2, 24), top, font=small, fill=(200, 200, 200), anchor="mt")
@@ -151,4 +167,4 @@ class LocalLink:
         for n, line in enumerate(body.split("\n")[:2]):
             d.text((SCREEN[0] // 2, 170 + 24 * n), line, font=small, fill=(230, 230, 230), anchor="mm")
         d.text((SCREEN[0] // 2, 262), dots, font=small, fill=(180, 180, 180), anchor="mm")
-        self.hat.draw_image(0, 0, SCREEN[0], SCREEN[1], rgb565(im))
+        return im
