@@ -13,13 +13,17 @@ Only the brain (a Claude session) runs on a server, because it needs the Claude 
 2. `sudo apt install python3-pil python3-spidev python3-libgpiod python3-numpy`
 3. `python3 -m venv --system-site-packages ~/raoul-pi/.venv`, then `pip install faster-whisper piper-tts sherpa-onnx pyserial requests pyyaml`.
 4. Copy `hub/` to `~/raoul-pi/hub`, the Piper voices to `~/raoul-pi/voices` and the sherpa models to `~/raoul-pi/models`
-   (`sherpa-onnx-streaming-zipformer-en-20M-2023-02-17` and `sherpa-onnx-streaming-zipformer-fr-2023-04-14`, from the sherpa-onnx `asr-models` releases). Link `hub/voices` and `hub/models` to them.
+   (`sherpa-onnx-streaming-zipformer-en-kroko-2025-08-06` and `sherpa-onnx-streaming-zipformer-fr-kroko-2025-08-06`, from the sherpa-onnx `asr-models` releases). Link `hub/voices` and `hub/models` to them.
 5. `cp pi/raoul-pi.service ~/.config/systemd/user/ && systemctl --user enable --now raoul-pi`, and `sudo loginctl enable-linger $USER`.
 
 ## The brain
-On the server, run `brain.py` with `RAOUL_PORT` set to a local port that an `ssh -L` tunnel forwards to the Pi hub's port,
-`RAOUL_CAMERA=0`, and a copy of the Pi hub's `token` file in the brain's folder.
+The brain runs on the Pi too, through the Claude API (the Claude CLI does not fit in 415 MB): `RAOUL_API=1` makes `hub/brain.py` call
+the API (Haiku 5.5, low effort, with web search and web fetch). It has no camera, home control or sessions tool.
+Put the key in `~/raoul-pi/anthropic.env` (mode 600) as `ANTHROPIC_API_KEY=...`, type it on the Pi yourself, never in a chat, then
+`cp pi/raoul-pi-brain.service ~/.config/systemd/user/ && systemctl --user enable --now raoul-pi-brain`.
+Setting `RAOUL_API_MODEL` picks another model. With a server instead, run `brain.py` there against a tunnel to the Pi hub's port,
+with `RAOUL_CAMERA=0` and a copy of the hub's `token` file.
 
 ## Measured on the Zero 2 W (1 GHz, 415 MB)
 - Piper medium voice: about real time. Whisper tiny: 2x slower than real time. sherpa English: about real time; French: about 1.7x.
-- The hub, one Piper voice and one sherpa model fit in about 300 MB.
+- The hub, one Piper voice and one sherpa model need about 335 MB, mostly in compressed swap (`RAOUL_LEAN=1` turns off the ONNX memory arena and uses two threads). The brain adds about 60 MB.

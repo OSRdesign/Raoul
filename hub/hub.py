@@ -433,6 +433,17 @@ class Voice:
     def __init__(self):
         from piper import PiperVoice, SynthesisConfig
 
+        if os.environ.get("RAOUL_LEAN"):  # a Pi Zero 2 W: no memory arena, two threads: the voice takes far less room
+            import onnxruntime
+            plain = onnxruntime.SessionOptions
+
+            def lean():
+                options = plain()
+                options.enable_cpu_mem_arena = options.enable_mem_pattern = False
+                options.intra_op_num_threads = 2
+                return options
+            onnxruntime.SessionOptions = lean
+
         # Parakeet (RAOUL_STT=parakeet) is more accurate and faster than Whisper, and needs about 3 GB of memory.
         # Its compressed int8 export transcribes gibberish here: use the full one.
         self.parakeet = None
@@ -483,7 +494,7 @@ class Voice:
             d = HERE / "models" / f"sherpa-onnx-streaming-zipformer-{self.lang}-kroko-2025-08-06"  # 54 MB each
             self.sherpa = sherpa_onnx.OnlineRecognizer.from_transducer(
                 tokens=str(d / "tokens.txt"), encoder=str(d / "encoder.onnx"), decoder=str(d / "decoder.onnx"),
-                joiner=str(d / "joiner.onnx"), num_threads=4, sample_rate=RATE, decoding_method="greedy_search")
+                joiner=str(d / "joiner.onnx"), num_threads=2 if os.environ.get("RAOUL_LEAN") else 4, sample_rate=RATE, decoding_method="greedy_search")
             self.sherpa_lang = self.lang
         stream = self.sherpa.create_stream()
         stream.accept_waveform(RATE, audio)

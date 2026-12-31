@@ -5,7 +5,7 @@ After=sound.target network-online.target
 [Service]
 WorkingDirectory=%h/raoul-pi/hub
 ExecStart=%h/raoul-pi/.venv/bin/python -u hub.py
-Environment=RAOUL_LINK=local RAOUL_STT=sherpa RAOUL_PORT=8765 HF_HUB_OFFLINE=1
+Environment=RAOUL_LINK=local RAOUL_STT=sherpa RAOUL_PORT=8765 HF_HUB_OFFLINE=1 RAOUL_LEAN=1
 Restart=always
 RestartSec=5
 

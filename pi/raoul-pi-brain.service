@@ -1,0 +1,15 @@
+[Unit]
+Description=Raoul brain on the Pi (Claude API, no server needed)
+After=raoul-pi.service
+ConditionPathExists=%h/raoul-pi/anthropic.env
+
+[Service]
+WorkingDirectory=%h/raoul-pi/hub
+ExecStart=%h/raoul-pi/.venv/bin/python -u brain.py
+Environment=RAOUL_API=1 RAOUL_PORT=8765 RAOUL_CAMERA=0
+EnvironmentFile=%h/raoul-pi/anthropic.env
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target
