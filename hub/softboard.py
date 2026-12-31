@@ -11,9 +11,18 @@ import subprocess
 import sys
 import threading
 import time
+import zlib
 
 RATE = 16000
 SCREEN = (240, 280)
+HERE = os.path.dirname(os.path.abspath(__file__))
+MASCOT = [p for p in (os.path.join(HERE, "mascot.bin"), os.path.join(HERE, "..", "firmware", "assets", "mascot.bin"))
+          if os.path.exists(p)]
+# state -> (animation row in the sprite sheet, ms per frame); the same table as the ESP32 firmware's ui.h
+ANIM = {"sleep": (0, 300), "idle": (1, 220), "think": (2, 180), "type": (3, 110), "read": (4, 200), "search": (5, 150),
+        "run": (6, 90), "web": (7, 150), "agents": (8, 150), "ask": (9, 130), "approve": (2, 180), "done": (10, 100),
+        "oops": (11, 140), "listen": (12, 140), "turn": (12, 180), "speak": (13, 0), "look": (14, 180), "wave": (15, 110),
+        "party": (10, 90), "muted": (0, 350), "photo": (14, 200)}
 FONTS = "/usr/share/fonts/truetype/dejavu/DejaVuSans{}.ttf"
 # what the face shows for each state the hub names: background colour (r, g, b)
 TINT = {"idle": (24, 24, 28), "listen": (120, 30, 30), "turn": (120, 30, 30), "look": (120, 30, 30),
@@ -31,6 +40,23 @@ def rgb565(image):
     return c.astype(">u2").tobytes()
 
 
+def sprites(data, anim):
+    """The 8 frames (150 px RGBA) of one animation from a mascot.bin: u8 animations, u8 frames, u16 size,
+    u32 offsets, then runs of [count, rgb565 hi, lo, alpha]."""
+    import numpy as np
+    from PIL import Image
+    n, frames, size = struct.unpack_from("<BBH", data)
+    out = []
+    for f in range(frames):
+        a, b = struct.unpack_from("<2I", data, 4 + 4 * (anim * frames + f))
+        runs = np.frombuffer(data, np.uint8, b - a, a).reshape(-1, 4)
+        px = np.repeat(runs[:, 1:], runs[:, 0], axis=0)[:size * size]
+        v = px[:, 0].astype(np.uint16) << 8 | px[:, 1]
+        rgba = np.stack([(v >> 11) << 3, ((v >> 5) & 63) << 2, (v & 31) << 3, px[:, 2]], axis=1).astype(np.uint8)
+        out.append(Image.fromarray(rgba.reshape(size, size, 4), "RGBA"))
+    return out
+
+
 class LocalLink:
     name = "local"
 
@@ -43,6 +69,11 @@ class LocalLink:
         self.lock = threading.Lock()
         self.hat = self._open_hat()
         self.face, self.shown = None, None  # the latest face asked for, and the picture on the glass
+        self.sheet, self.pace, self.look = None, 100, "0"  # the mascot.bin worn, its speed (%), its id for the hub
+        self.rows, self.row = {}, None  # animation row -> frames; the row on show
+        self.mouth, self.coming = 0, None  # how open the mouth is (0..7) while speaking; a look on its way
+        if MASCOT:
+            self.sheet = open(MASCOT[0], "rb").read()
         self.wake = threading.Event()
         threading.Thread(target=self._screen, daemon=True).start()
         threading.Thread(target=self._mic, daemon=True).start()
@@ -85,13 +116,15 @@ class LocalLink:
     def _frame(self, kind, data):
         if kind == "?":
             self._send("H", f"raoul 3 played=0 junk=0 up={int(time.time() - self.t0)} reset=1 board=whisplay "
-                            f"char=0 sd=0 sdl=0".encode())
+                            f"char={self.look} sd=0 sdl=0".encode())
         elif kind == "P":
             self._play(data)
         elif kind == "Q":
             self._stop_player()
         elif kind == "F":
             self._draw(*(data.decode("utf-8", "replace").split("\t") + [""] * 6)[:6])
+        elif kind == "C":
+            self._look(data)
         elif kind == "L" and self.hat and len(data) == 3:
             self.hat.set_rgb(*(255 if v else 0 for v in data))  # dimming is a Python thread: steady colours do not flicker
         # everything else (cards, sounds on a card, clock, settings) is for boards with more in them
@@ -112,6 +145,10 @@ class LocalLink:
             time.sleep(1)
 
     def _play(self, pcm):
+        import numpy as np
+        x = np.frombuffer(pcm[:len(pcm) // 2 * 2], np.int16)
+        self.mouth = min(7, int(np.sqrt(np.mean(x.astype(np.float32) ** 2)) / 700)) if len(x) else 0
+        self.mouth_at = time.time()
         with self.lock:
             if self.player is None or self.player.poll() is not None:
                 self.player = subprocess.Popen(APLAY, stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -146,25 +183,72 @@ class LocalLink:
         self.face = face  # the screen thread draws the newest one: faces arrive faster than the glass can take them
         self.wake.set()
 
+    def _look(self, data):
+        """A character on its way: u32 offset, u32 total, then bytes. Whole, it is RCH1 + pace + the frames."""
+        off, total = struct.unpack_from("<II", data)
+        if off == 0 or self.coming is None:
+            self.coming = bytearray(total)
+        self.coming[off:off + len(data) - 8] = data[8:]
+        if off + len(data) - 8 < total:
+            return
+        body, self.coming = bytes(self.coming), None
+        if total == 0:  # Raoul himself
+            self.sheet = open(MASCOT[0], "rb").read() if MASCOT else None
+            self.pace, self.look = 100, "0"
+        else:
+            magic, n, crc, pace, _ = struct.unpack_from("<4sIIHH", body)
+            if magic != b"RCH1" or zlib.crc32(body[16:]) != crc:
+                return
+            self.sheet, self.pace, self.look = body[16:], pace, f"{crc:08x}"
+        self.rows, self.row = {}, None
+        self._send("H", f"raoul 3 played=0 junk=0 up={int(time.time() - self.t0)} reset=0 board=whisplay "
+                        f"char={self.look} sd=0 sdl=0".encode())
+        self.wake.set()
+
+    def _frames(self, anim):
+        if anim not in self.rows:
+            self.rows.clear()  # one animation in memory at a time
+            self.rows[anim] = sprites(self.sheet, anim)
+        return self.rows[anim]
+
     def _screen(self):
         while not self.closing:
-            self.wake.wait()
+            self.wake.wait(0.05 if self.sheet and self.face else None)
             self.wake.clear()
             if self.hat and self.face:
-                pixels = rgb565(self._picture(*self.face))
+                try:
+                    pixels = rgb565(self._picture(*self.face))
+                except Exception as e:  # a broken sprite sheet must not take the screen down
+                    print("screen:", e, flush=True)
+                    self.sheet = None
+                    continue
                 if pixels != self.shown:  # the same picture again would only flicker
                     self.hat.draw_image(0, 0, SCREEN[0], SCREEN[1], pixels)
                     self.shown = pixels
-            time.sleep(0.1)
+            time.sleep(0.05)
 
     def _picture(self, state, title, body, top, seconds, dots):
         from PIL import Image, ImageDraw, ImageFont
         im = Image.new("RGB", SCREEN, TINT.get(state, TINT["idle"]))
         d = ImageDraw.Draw(im)
-        big, small = ImageFont.truetype(FONTS.format("-Bold"), 30), ImageFont.truetype(FONTS.format(""), 18)
-        d.text((SCREEN[0] // 2, 24), top, font=small, fill=(200, 200, 200), anchor="mt")
-        d.text((SCREEN[0] // 2, 120), title, font=big, fill=(255, 255, 255), anchor="mm")
-        for n, line in enumerate(body.split("\n")[:2]):
-            d.text((SCREEN[0] // 2, 170 + 24 * n), line, font=small, fill=(230, 230, 230), anchor="mm")
-        d.text((SCREEN[0] // 2, 262), dots, font=small, fill=(180, 180, 180), anchor="mm")
+        big, small = ImageFont.truetype(FONTS.format("-Bold"), 24), ImageFont.truetype(FONTS.format(""), 16)
+        mid = SCREEN[0] // 2
+        d.text((mid, 8), top, font=small, fill=(200, 200, 200), anchor="mt")
+        if self.sheet:
+            anim, ms = ANIM.get(state, ANIM["idle"])
+            frames = self._frames(anim)
+            if state == "speak":  # the mouth follows the sound being played
+                self.mouth = self.mouth if time.time() - getattr(self, "mouth_at", 0) < 0.3 else 0
+                n = self.mouth
+            else:
+                n = int(time.time() * 1000 / (ms * self.pace / 100)) % len(frames)
+            sprite = frames[n]
+            im.paste(sprite, ((SCREEN[0] - sprite.width) // 2, 28), sprite)
+            y = 28 + sprite.height + 18
+        else:
+            y = 100
+        d.text((mid, y), title, font=big, fill=(255, 255, 255), anchor="mm")
+        for k, line in enumerate(body.split("\n")[:2]):
+            d.text((mid, y + 30 + 20 * k), line, font=small, fill=(230, 230, 230), anchor="mm")
+        d.text((mid, 266), dots, font=small, fill=(180, 180, 180), anchor="mm")
         return im
