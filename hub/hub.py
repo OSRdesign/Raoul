@@ -154,7 +154,10 @@ class Board:
         return {k: int(v) for k, v in (p.split(":") for p in listed.split(",") if ":" in p)}
 
     def _open(self):
-        only = os.environ.get("RAOUL_LINK")  # "usb" or "wifi"
+        only = os.environ.get("RAOUL_LINK")  # "usb", "wifi" or "local" (the Pi's own mic, speaker and screen)
+        if only == "local":
+            from softboard import LocalLink
+            return LocalLink()
         port = usb_port() if only != "wifi" else None
         if port and time.time() >= self.skip_usb:
             return UsbLink(port)
@@ -437,6 +440,8 @@ class Voice:
         self.remote = stt if stt.startswith("http") else None  # a second Raoul borrows the first one's model
         if self.remote:
             pass
+        elif stt == "sherpa":  # streaming zipformer models: small enough for a Pi Zero 2 W
+            self.sherpa, self.sherpa_lang = None, None
         elif stt == "parakeet":
             import onnx_asr
             self.parakeet = onnx_asr.load_model("nemo-parakeet-tdt-0.6b-v3")
@@ -459,6 +464,8 @@ class Voice:
                 print("the first Raoul's speech model did not answer:", e, flush=True)
                 return ""
         audio = np.frombuffer(pcm, np.int16).astype(np.float32) / 32768
+        if os.environ.get("RAOUL_STT") == "sherpa":
+            return latin_only(self.sherpa_text(audio).strip())
         if self.parakeet:  # finds the language by itself
             return latin_only(self.parakeet.recognize(audio, sample_rate=RATE).strip())
         options = dict(beam_size=1, vad_filter=True, hotwords=" ".join(dict.fromkeys(("Raoul", self.who["en" if self.lang == "en" and "en" in self.who else "name"]))), temperature=0.0,
@@ -466,6 +473,26 @@ class Voice:
         # one language at a time: guessing it would double the time and garble short phrases
         segs, _ = self.stt.transcribe(audio, language=self.lang, **options)
         return " ".join(s.text.strip() for s in segs if s.no_speech_prob < 0.6).strip()
+
+    def sherpa_text(self, audio):
+        import sherpa_onnx
+        if self.sherpa_lang != self.lang:  # one model in memory: the Pi has 415 MB
+            self.sherpa = None
+            d = HERE / "models" / ("sherpa-onnx-streaming-zipformer-fr-2023-04-14" if self.lang == "fr"
+                                   else "sherpa-onnx-streaming-zipformer-en-20M-2023-02-17")
+            pick = lambda p: str(next(d.glob(p)))
+            self.sherpa = sherpa_onnx.OnlineRecognizer.from_transducer(
+                tokens=str(d / "tokens.txt"), encoder=pick("encoder*.int8.onnx"), decoder=pick("decoder*.int8.onnx"),
+                joiner=pick("joiner*.int8.onnx"), num_threads=4, sample_rate=RATE, decoding_method="greedy_search")
+            self.sherpa_lang = self.lang
+        stream = self.sherpa.create_stream()
+        stream.accept_waveform(RATE, audio)
+        stream.accept_waveform(RATE, np.zeros(RATE // 2, np.float32))  # flush the last word
+        stream.input_finished()
+        while self.sherpa.is_ready(stream):
+            self.sherpa.decode_stream(stream)
+        text = self.sherpa.get_result(stream)
+        return (text if isinstance(text, str) else text.text).lower().capitalize()
 
     def wear(self, key):
         self.who = characters.CAST[key]
