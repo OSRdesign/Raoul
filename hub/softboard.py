@@ -381,7 +381,7 @@ class LocalLink:
                 line = (line + " " + word).strip()
         for k, text in enumerate((lines + [line])[:4 if wide else 2]):
             d.text((cx, y + 28 + 19 * k), text, font=small, fill=(230, 230, 230), anchor="mm")
-        x, dy = cx - 9 * (len(dots) - 1), h - 14 if wide else 266
+        x, dy = w // 2 - 9 * (len(dots) - 1), h - 14 if wide else 266  # centred on the screen, not on the text column
         for k, ch in enumerate(dots):
             r = 7 if ch.isupper() else 4
             d.ellipse((x + 18 * k - r, dy - r, x + 18 * k + r, dy + r), fill=DOT.get(ch.lower(), (180, 180, 180)),
