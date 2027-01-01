@@ -158,7 +158,7 @@ class LocalLink:
             try:
                 p = subprocess.Popen(ARECORD, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
                 while not self.closing:
-                    chunk = p.stdout.read(2048)
+                    chunk = p.stdout.read(640)  # the hub counts silence in 20 ms pieces
                     if not chunk:
                         break
                     self._send("A", chunk)
