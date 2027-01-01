@@ -8,7 +8,19 @@ Only the brain (a Claude session) runs on a server, because it needs the Claude 
 - `hub/brain.py`: `RAOUL_CAMERA=0` tells the brain this device has no camera.
 - `pi/raoul-pi.service`: the user service for the Pi.
 
-## Set up the Pi
+## Thin-board mode (recommended on the Zero 2 W)
+
+The fully local setup below needs more than the Zero 2 W has (415 MB, 1 GHz). In thin-board mode the Pi only serves its
+microphone, speaker, screen, LED and button, and the hub (speech, brain) runs on a server that dials the Pi over Wi-Fi,
+like the ESP32 boards:
+
+- Pi: `pip install cryptography`, a pairing token (`python3 -c "import os;print(os.urandom(32).hex())" > ~/raoul-pi/board.token`, mode 600),
+  copy `hub/piboard.py wifilink.py softboard.py` and `firmware/assets/mascot.bin` to `~/raoul-pi/hub`, install `raoul-pi-board.service`.
+- Server: a `wifi-pi.json` (`{"token": "<the same token>", "ip": "<the Pi's address>"}`, mode 600) and a hub started with
+  `RAOUL_LINK=wifi RAOUL_WIFI_FILE=wifi-pi.json RAOUL_PORT=<a free port>`; the brain runs beside it with the same port.
+- The Pi then uses about 150 MB and is idle most of the time.
+
+## Set up the Pi (fully local)
 1. Raspberry Pi OS (trixie), then the HAT's own installer: <https://github.com/PiSugar/Whisplay> (`sudo bash install_driver.sh`, reboot; if it stops silently run `audio/whisplay-soundcard/scripts/install.sh`, then enable SPI and I2C with `raspi-config nonint`).
 2. `sudo apt install python3-pil python3-spidev python3-libgpiod python3-numpy`
 3. `python3 -m venv --system-site-packages ~/raoul-pi/.venv`, then `pip install faster-whisper piper-tts sherpa-onnx pyserial requests pyyaml`.
