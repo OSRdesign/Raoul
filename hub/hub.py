@@ -433,17 +433,6 @@ class Voice:
     def __init__(self):
         from piper import PiperVoice, SynthesisConfig
 
-        if os.environ.get("RAOUL_LEAN"):  # a Pi Zero 2 W: no memory arena, two threads: the voice takes far less room
-            import onnxruntime
-            plain = onnxruntime.SessionOptions
-
-            def lean():
-                options = plain()
-                options.enable_cpu_mem_arena = options.enable_mem_pattern = False
-                options.intra_op_num_threads = 2
-                return options
-            onnxruntime.SessionOptions = lean
-
         # Parakeet (RAOUL_STT=parakeet) is more accurate and faster than Whisper, and needs about 3 GB of memory.
         # Its compressed int8 export transcribes gibberish here: use the full one.
         self.parakeet = None
@@ -451,8 +440,6 @@ class Voice:
         self.remote = stt if stt.startswith("http") else None  # a second Raoul borrows the first one's model
         if self.remote:
             pass
-        elif stt == "sherpa":  # streaming zipformer models: small enough for a Pi Zero 2 W
-            self.sherpa, self.sherpa_lang = None, None
         elif stt == "parakeet":
             import onnx_asr
             self.parakeet = onnx_asr.load_model("nemo-parakeet-tdt-0.6b-v3")
@@ -466,8 +453,6 @@ class Voice:
         self.make_config = SynthesisConfig
         self.wear("raoul")
         self.lang = os.environ.get("RAOUL_LANG", "fr")  # what he listens for; switched by voice
-        if stt == "sherpa":  # read the model now: the first question must not wait for the SD card
-            self.sherpa_text(np.zeros(RATE // 2, np.float32))
 
     def transcribe(self, pcm):
         if self.remote:
@@ -477,8 +462,6 @@ class Voice:
                 print("the first Raoul's speech model did not answer:", e, flush=True)
                 return ""
         audio = np.frombuffer(pcm, np.int16).astype(np.float32) / 32768
-        if os.environ.get("RAOUL_STT") == "sherpa":
-            return latin_only(self.sherpa_text(audio).strip())
         if self.parakeet:  # finds the language by itself
             return latin_only(self.parakeet.recognize(audio, sample_rate=RATE).strip())
         options = dict(beam_size=1, vad_filter=True, hotwords=" ".join(dict.fromkeys(("Raoul", self.who["en" if self.lang == "en" and "en" in self.who else "name"]))), temperature=0.0,
@@ -486,24 +469,6 @@ class Voice:
         # one language at a time: guessing it would double the time and garble short phrases
         segs, _ = self.stt.transcribe(audio, language=self.lang, **options)
         return " ".join(s.text.strip() for s in segs if s.no_speech_prob < 0.6).strip()
-
-    def sherpa_text(self, audio):
-        import sherpa_onnx
-        if self.sherpa_lang != self.lang:  # one model in memory: the Pi has 415 MB
-            self.sherpa = None
-            d = HERE / "models" / f"sherpa-onnx-streaming-zipformer-{self.lang}-kroko-2025-08-06"  # 54 MB each
-            self.sherpa = sherpa_onnx.OnlineRecognizer.from_transducer(
-                tokens=str(d / "tokens.txt"), encoder=str(d / "encoder.onnx"), decoder=str(d / "decoder.onnx"),
-                joiner=str(d / "joiner.onnx"), num_threads=2 if os.environ.get("RAOUL_LEAN") else 4, sample_rate=RATE, decoding_method="greedy_search")
-            self.sherpa_lang = self.lang
-        stream = self.sherpa.create_stream()
-        stream.accept_waveform(RATE, audio)
-        stream.accept_waveform(RATE, np.zeros(RATE, np.float32))  # flush the last words
-        stream.input_finished()
-        while self.sherpa.is_ready(stream):
-            self.sherpa.decode_stream(stream)
-        text = self.sherpa.get_result(stream)
-        return text if isinstance(text, str) else text.text
 
     def wear(self, key):
         self.who = characters.CAST[key]
