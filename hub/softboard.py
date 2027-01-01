@@ -4,6 +4,7 @@ The hub talks to a board in frames (A5 5A kind length payload). `LocalLink` look
 but the other end is this file: the microphone becomes 'A' frames, 'P' frames are played, 'F' frames are drawn.
 RAOUL_LINK=local selects it. Only what the basic (non-touch) board does is here: face, sound, LED, button.
 """
+import json
 import os
 import queue
 import struct
@@ -40,6 +41,12 @@ def rgb565(image):
     return c.astype(">u2").tobytes()
 
 
+PREFS = os.path.expanduser(os.environ.get("RAOUL_PI_PREFS", "~/raoul-pi/menu.json"))
+DIM = (0.35, 0.65, 1.0)  # what "Screen" steps through: the picture is darkened, the backlight stays steadily on
+ITEMS = ("Volume", "Screen", "Turn off Pi", "Close")
+MENU_AFTER, PICK_AFTER, IDLE_CLOSE = 4.0, 1.0, 10.0  # hold to open, hold to pick, seconds of no press before it closes
+
+
 def sprites(data, anim):
     """The 8 frames (150 px RGBA) of one animation from a mascot.bin: u8 animations, u8 frames, u16 size,
     u32 offsets, then runs of [count, rgb565 hi, lo, alpha]."""
@@ -70,6 +77,14 @@ class LocalLink:
         self.hat = self._open_hat()
         self.face, self.shown = None, None  # the latest face asked for, and the picture on the glass
         self.sheet, self.pace, self.look = None, 100, "0"  # the mascot.bin worn, its speed (%), its id for the hub
+        self.menu, self.press = None, None  # the menu on screen: {"sel", "ask", "at"}; the button press going on
+        self.volume, self.dim = 70, 2  # percent, index into DIM
+        try:
+            prefs = json.load(open(PREFS))
+            self.volume, self.dim = int(prefs["volume"]) % 101, int(prefs["dim"]) % len(DIM)
+        except (OSError, ValueError, KeyError):
+            pass
+        self._set_volume()
         self.rows = {}  # the animation on show: {key: (look, row), frames: its 8 frames}
         self.mouth, self.coming = 0, None  # how open the mouth is (0..7) while speaking; a look on its way
         if MASCOT:
@@ -172,8 +187,8 @@ class LocalLink:
             hat = WhisplayBoard()
             hat.set_backlight_mode(False)  # the driver's dimming is a Python thread toggling a pin: it flickers under load
             hat.set_backlight(100)
-            hat.on_button_press(lambda: self._send("B", b"\x01"))
-            hat.on_button_release(lambda: self._send("B", b"\x00"))
+            hat.on_button_press(self._down)
+            hat.on_button_release(self._up)
             return hat
         except Exception as e:  # the hub still works with its ears and mouth
             print("Whisplay screen and button not available:", e, flush=True)
@@ -182,6 +197,82 @@ class LocalLink:
     def _draw(self, *face):
         self.face = face  # the screen thread draws the newest one: faces arrive faster than the glass can take them
         self.wake.set()
+
+    # ---- the button: the hub hears it (hold to talk) unless the menu is open; holding MENU_AFTER seconds opens the menu
+    def _down(self):
+        p = self.press = {"fired": False, "menu": self.menu is not None}
+        if not p["menu"]:
+            self._send("B", b"\x01")
+        threading.Timer(PICK_AFTER if p["menu"] else MENU_AFTER, self._held, (p,)).start()
+
+    def _up(self):
+        p, self.press = self.press, None
+        if not p or p["fired"]:
+            return
+        if not p["menu"]:
+            self._send("B", b"\x00")
+        elif self.menu:  # a short press: the next line, or "no" to a question
+            self.menu.update(at=time.time(), sel=self.menu["sel"] if self.menu["ask"] else (self.menu["sel"] + 1) % len(ITEMS), ask=False)
+            self.wake.set()
+
+    def _held(self, p):
+        if self.press is not p or p["fired"]:
+            return
+        p["fired"] = True
+        if not p["menu"]:
+            self._send("B", b"\x00")  # the hub stops listening; what it heard is a question nobody asked
+            self.menu = {"sel": 0, "ask": False, "at": time.time()}
+        else:
+            self._pick()
+        self.wake.set()
+
+    def _pick(self):
+        m = self.menu
+        m["at"] = time.time()
+        item = ITEMS[m["sel"]]
+        if item == "Volume":
+            self.volume = (self.volume + 10) % 110
+            self._set_volume()
+        elif item == "Screen":
+            self.dim = (self.dim + 1) % len(DIM)
+        elif item == "Turn off Pi":
+            if not m["ask"]:
+                m["ask"] = True
+                return
+            self.menu = None
+            self.face = ("sleep", "Bye", "safe to unplug", "", "0", "")
+            threading.Timer(3, lambda: subprocess.run(["sudo", "-n", "systemctl", "poweroff"])).start()
+        else:
+            self.menu = None
+        self._save()
+
+    def _set_volume(self):
+        subprocess.run(["amixer", "-q", "-c", "whisplaysound", "cset", "name=speaker", str(self.volume)],
+                       stderr=subprocess.DEVNULL)
+
+    def _save(self):
+        try:
+            json.dump({"volume": self.volume, "dim": self.dim}, open(PREFS, "w"))
+        except OSError as e:
+            print("menu: not saved:", e, flush=True)
+
+    def _menu_picture(self):
+        from PIL import Image, ImageDraw, ImageFont
+        m = self.menu
+        im = Image.new("RGB", SCREEN, (16, 20, 30))
+        d = ImageDraw.Draw(im)
+        big, small = ImageFont.truetype(FONTS.format("-Bold"), 24), ImageFont.truetype(FONTS.format(""), 15)
+        d.text((SCREEN[0] // 2, 30), "Menu", font=big, fill=(255, 255, 255), anchor="mm")
+        values = (f"{self.volume}%", f"{DIM[self.dim]:.0%}", "", "")
+        for i, (name, value) in enumerate(zip(ITEMS, values)):
+            y = 90 + 40 * i
+            if i == m["sel"]:
+                d.rounded_rectangle((10, y - 17, SCREEN[0] - 10, y + 17), 8, fill=(40, 80, 140))
+            d.text((22, y), name, font=big, fill=(255, 255, 255), anchor="lm")
+            d.text((SCREEN[0] - 22, y), value, font=big, fill=(150, 220, 255), anchor="rm")
+        hint = "Sure? hold = yes, tap = no" if m["ask"] else "tap: next    hold: change"
+        d.text((SCREEN[0] // 2, 262), hint, font=small, fill=(190, 190, 200), anchor="mm")
+        return im
 
     def _look(self, data):
         """A character on its way: u32 offset, u32 total, then bytes. Whole, it is RCH1 + pace + the frames."""
@@ -214,11 +305,17 @@ class LocalLink:
 
     def _screen(self):
         while not self.closing:
-            self.wake.wait(0.05 if self.sheet and self.face else None)
+            self.wake.wait(0.05 if self.sheet and self.face else 0.25 if self.menu else None)
             self.wake.clear()
+            if self.menu and time.time() - self.menu["at"] > IDLE_CLOSE:
+                self.menu = None
             if self.hat and self.face:
                 try:
-                    pixels = rgb565(self._picture(*self.face))
+                    picture = self._menu_picture() if self.menu else self._picture(*self.face)
+                    if DIM[self.dim] < 1:
+                        from PIL import ImageEnhance
+                        picture = ImageEnhance.Brightness(picture).enhance(DIM[self.dim])
+                    pixels = rgb565(picture)
                 except Exception as e:  # a broken sprite sheet must not take the screen down
                     print("screen:", repr(e), flush=True)
                     time.sleep(0.5)
