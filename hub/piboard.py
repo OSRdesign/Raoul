@@ -3,7 +3,7 @@
 The hub (on a server) dials this port, proves the pairing token both ways, then talks in AES-CTR frames.
 The pairing token is 32 random bytes in hex in RAOUL_BOARD_TOKEN (a file, default ~/raoul-pi/board.token).
 """
-import hashlib, hmac, os, pathlib, socket, threading
+import hmac, os, pathlib, socket, threading
 
 from softboard import LocalLink
 from wifilink import PORT, proof, stream
@@ -26,22 +26,29 @@ def handshake(sock, token):
     return stream(token, "h2b", nonce, hub_nonce), stream(token, "b2h", nonce, hub_nonce)
 
 
+def hang_up(sock):
+    try:
+        sock.shutdown(socket.SHUT_RDWR)  # on Linux close() alone does not wake a thread blocked on the socket
+    except OSError:
+        pass
+    sock.close()
+
+
 def serve(link=None, port=PORT, token=None):
     token = token or bytes.fromhex(pathlib.Path(os.environ.get("RAOUL_BOARD_TOKEN", "~/raoul-pi/board.token"))
                                    .expanduser().read_text().strip())
     link = link or LocalLink()
-    now = {"sock": None, "tx": None}  # the hub connected now
+    hub = None  # (socket, cipher for bytes out) of the hub connected now
 
     def pump():  # what the board says goes to the hub, or nowhere when none is connected (the mic never stops)
         while True:
             data = link.read()
-            sock, tx = now["sock"], now["tx"]
-            if data and sock:
+            to = hub
+            if data and to:
                 try:
-                    sock.sendall(tx.update(data))
+                    to[0].sendall(to[1].update(data))
                 except OSError:
-                    sock.close()
-                    now["sock"] = None
+                    hang_up(to[0])  # this also ends the recv below, which forgets the hub
 
     threading.Thread(target=pump, daemon=True).start()
     srv = socket.socket()
@@ -60,9 +67,9 @@ def serve(link=None, port=PORT, token=None):
             print("refused", peer[0], e, flush=True)
             sock.close()
             continue
-        if now["sock"]:
-            now["sock"].close()
-        now["tx"], now["sock"] = tx, sock
+        # the previous hub is gone by now: only then does this loop accept the next one
+        link.buf, link.coming = bytearray(), None  # nor does half a frame of it stay
+        hub = sock, tx
         print("hub connected from", peer[0], flush=True)
         try:
             while True:
@@ -73,9 +80,8 @@ def serve(link=None, port=PORT, token=None):
         except OSError:
             pass
         print("hub gone", flush=True)
-        if now["sock"] is sock:
-            now["sock"] = None
-        sock.close()
+        hub = None
+        hang_up(sock)
 
 
 if __name__ == "__main__":

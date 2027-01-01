@@ -77,7 +77,8 @@ class LocalLink:
         self.lock = threading.Lock()
         self.hat = self._open_hat()
         self.face, self.shown = None, None  # the latest face asked for, and the picture on the glass
-        self.sheet, self.pace, self.look = None, 100, "0"  # the mascot.bin worn, its speed (%), its id for the hub
+        # the mascot.bin worn, its speed (%), its id for the hub: one tuple, so no thread sees half a change
+        self.worn = self._raoul()
         self.menu, self.press = None, None  # the menu on screen: {"sel", "ask", "at"}; the button press going on
         self.volume, self.dim, self.rot = 70, 2, 0  # percent, index into DIM, quarter turns of the picture
         try:
@@ -87,10 +88,9 @@ class LocalLink:
         except (OSError, ValueError, KeyError):
             pass
         self._set_volume()
-        self.rows = {}  # the animation on show: {key: (look, row), frames: its 8 frames}
-        self.mouth, self.coming = 0, None  # how open the mouth is (0..7) while speaking; a look on its way
-        if MASCOT:
-            self.sheet = open(MASCOT[0], "rb").read()
+        self.rows = {}  # the animation on show: {key: (look, row), frames: its 8 frames}; only the screen thread writes it
+        self.mouth, self.mouth_at = 0, 0  # how open the mouth is (0..7) while speaking, and since when
+        self.coming = None  # a look on its way
         self.wake = threading.Event()
         threading.Thread(target=self._screen, daemon=True).start()
         threading.Thread(target=self._mic, daemon=True).start()
@@ -113,6 +113,9 @@ class LocalLink:
             if len(self.buf) < i + 7:
                 return
             kind, n = chr(self.buf[i + 2]), struct.unpack_from("<I", self.buf, i + 3)[0]
+            if n > 1 << 20:  # no frame is that long: the stream lost its place, look for the next frame
+                del self.buf[:i + 2]
+                continue
             if len(self.buf) < i + 7 + n:
                 return
             payload = bytes(self.buf[i + 7:i + 7 + n])
@@ -129,11 +132,14 @@ class LocalLink:
     def _send(self, kind, data=b""):
         self.out.put(b"\xa5\x5a" + kind.encode() + struct.pack("<I", len(data)) + data)
 
+    def _hello(self, reset):
+        self._send("H", f"raoul 3 played=0 junk=0 up={int(time.time() - self.t0)} reset={reset} board=whisplay "
+                        f"char={self.worn[2]} sd=0 sdl=0".encode())
+
     # ---- frames from the hub
     def _frame(self, kind, data):
         if kind == "?":
-            self._send("H", f"raoul 3 played=0 junk=0 up={int(time.time() - self.t0)} reset=1 board=whisplay "
-                            f"char={self.look} sd=0 sdl=0".encode())
+            self._hello(1)
         elif kind == "P":
             self._play(data)
         elif kind == "Q":
@@ -208,13 +214,17 @@ class LocalLink:
         threading.Timer(PICK_AFTER if p["menu"] else MENU_AFTER, self._held, (p,)).start()
 
     def _up(self):
-        p, self.press = self.press, None
+        p, self.press, menu = self.press, None, self.menu
         if not p or p["fired"]:
             return
         if not p["menu"]:
             self._send("B", b"\x00")
-        elif self.menu:  # a short press: the next line, or "no" to a question
-            self.menu.update(at=time.time(), sel=self.menu["sel"] if self.menu["ask"] else (self.menu["sel"] + 1) % len(ITEMS), ask=False)
+        elif menu:
+            menu["at"] = time.time()
+            if menu["ask"]:
+                menu["ask"] = False  # a short press is "no" to a question
+            else:
+                menu["sel"] = (menu["sel"] + 1) % len(ITEMS)
             self.wake.set()
 
     def _held(self, p):
@@ -230,6 +240,8 @@ class LocalLink:
 
     def _pick(self):
         m = self.menu
+        if not m:  # it closed by itself while the button was held
+            return
         m["at"] = time.time()
         item = ITEMS[m["sel"]]
         if item == "Volume":
@@ -244,11 +256,20 @@ class LocalLink:
                 m["ask"] = True
                 return
             self.menu = None
-            self.face = ("sleep", "Bye", "safe to unplug", "", "0", "")
-            threading.Timer(3, lambda: subprocess.run(["sudo", "-n", "systemctl", "poweroff"])).start()
+            self.face = ("sleep", "Bye", "wait 15 s, then unplug", "", "0", "")
+            threading.Timer(3, self._power_off).start()
         else:
             self.menu = None
         self._save()
+
+    def _power_off(self):
+        try:
+            error = subprocess.run(["sudo", "-n", "systemctl", "poweroff"]).returncode
+        except OSError as e:
+            error = e
+        if error:
+            print("power off refused:", error, flush=True)
+            self._draw("oops", "Not turned off", "no permission", "", "0", "")
 
     def _set_volume(self):
         # the HAT's speaker control is silent or barely audible below ~45: 10% is the quietest that is heard, 0% is off
@@ -265,32 +286,39 @@ class LocalLink:
         except OSError as e:
             print("menu: not saved:", e, flush=True)
 
-    def _size(self):
-        return SCREEN[::-1] if self.rot % 2 else SCREEN  # a picture turned a quarter is wider than tall
+    def _size(self, rot):
+        return SCREEN[::-1] if rot % 2 else SCREEN  # a picture turned a quarter is wider than tall
 
-    def _menu_picture(self):
+    def _menu_picture(self, sel, ask, volume, dim, rot):
         from PIL import Image, ImageDraw, ImageFont
-        m, (w, h) = self.menu, self._size()
+        w, h = self._size(rot)
         im = Image.new("RGB", (w, h), (16, 20, 30))
         d = ImageDraw.Draw(im)
         big, small = ImageFont.truetype(FONTS.format("-Bold"), 24), ImageFont.truetype(FONTS.format(""), 15)
         wide = w > h
         d.text((w // 2, 20 if wide else 30), "Menu", font=big, fill=(255, 255, 255), anchor="mm")
-        values = (f"{self.volume}%", f"{DIM[self.dim]:.0%}", str(self.rot * 90), "", "")
+        values = (f"{volume}%", f"{DIM[dim]:.0%}", str(rot * 90), "", "")
         y0, step = (58, 32) if wide else (80, 36)
         for i, (name, value) in enumerate(zip(ITEMS, values)):
             y = y0 + step * i
-            if i == m["sel"]:
+            if i == sel:
                 d.rounded_rectangle((10, y - step // 2 - 1, w - 10, y + step // 2 - 1), 8, fill=(40, 80, 140))
             d.text((22, y), name, font=big, fill=(255, 255, 255), anchor="lm")
             d.text((w - 22, y), value, font=big, fill=(150, 220, 255), anchor="rm")
-        hint = "Sure? hold = yes, tap = no" if m["ask"] else "tap: next    hold: change"
+        hint = "Sure? hold = yes, tap = no" if ask else "tap: next    hold: change"
         d.text((w // 2, h - 14 if wide else 262), hint, font=small, fill=(190, 190, 200), anchor="mm")
         return im
 
+    def _raoul(self):
+        return open(MASCOT[0], "rb").read() if MASCOT else None, 100, "0"
+
     def _look(self, data):
         """A character on its way: u32 offset, u32 total, then bytes. Whole, it is RCH1 + pace + the frames."""
+        if len(data) < 8:
+            return
         off, total = struct.unpack_from("<II", data)
+        if 0 < total < 16 or total > 8 << 20:  # less than a header; the characters are about 2 MB
+            return
         if off == 0 or self.coming is None:
             self.coming = bytearray(total)
         self.coming[off:off + len(data) - 8] = data[8:]
@@ -298,67 +326,73 @@ class LocalLink:
             return
         body, self.coming = bytes(self.coming), None
         if total == 0:  # Raoul himself
-            self.sheet = open(MASCOT[0], "rb").read() if MASCOT else None
-            self.pace, self.look = 100, "0"
+            self.worn = self._raoul()
         else:
-            magic, n, crc, pace, _ = struct.unpack_from("<4sIIHH", body)
+            magic, _, crc, pace, _ = struct.unpack_from("<4sIIHH", body)
             if magic != b"RCH1" or zlib.crc32(body[16:]) != crc:
                 return
-            self.sheet, self.pace, self.look = body[16:], pace, f"{crc:08x}"
-        self.rows = {}
-        print("look worn:", self.look, flush=True)
-        self._send("H", f"raoul 3 played=0 junk=0 up={int(time.time() - self.t0)} reset=0 board=whisplay "
-                        f"char={self.look} sd=0 sdl=0".encode())
+            self.worn = body[16:], max(1, pace), f"{crc:08x}"
+        print("look worn:", self.worn[2], flush=True)
+        self._hello(0)
         self.wake.set()
 
-    def _frames(self, anim):
-        sheet, look = self.sheet, self.look  # a new look can arrive while these are being decoded
+    def _frames(self, sheet, look, anim):
         if self.rows.get("key") != (look, anim):  # one animation in memory at a time
             self.rows = {"key": (look, anim), "frames": sprites(sheet, anim)}
         return self.rows["frames"]
 
-    def _screen(self):
-        while not self.closing:
-            self.wake.wait(0.05 if self.sheet and self.face else 0.25 if self.menu else None)
-            self.wake.clear()
-            if self.menu and time.time() - self.menu["at"] > IDLE_CLOSE:
-                self.menu = None
-            if self.hat and self.face:
-                try:
-                    picture = self._menu_picture() if self.menu else self._picture(*self.face)
-                    if DIM[self.dim] < 1:
-                        from PIL import ImageEnhance
-                        picture = ImageEnhance.Brightness(picture).enhance(DIM[self.dim])
-                    pixels = rgb565(picture.rotate(90 * self.rot, expand=True))
-                except Exception as e:  # a broken sprite sheet must not take the screen down
-                    print("screen:", repr(e), flush=True)
-                    time.sleep(0.5)
-                    self.wake.set()  # try again: the cause is usually a look that changed mid-draw
-                    continue
-                if pixels != self.shown:  # the same picture again would only flicker
-                    self.hat.draw_image(0, 0, SCREEN[0], SCREEN[1], pixels)
-                    self.shown = pixels
-            time.sleep(0.05)
+    def _due(self, state, sheet, pace):
+        """Which frame of the state's animation is to be seen now."""
+        if state == "speak":  # the mouth follows the sound being played
+            return self.mouth if time.time() - self.mouth_at < 0.3 else 0
+        return int(time.time() * 1000 / (ANIM.get(state, ANIM["idle"])[1] * pace / 100)) % sheet[1]
 
-    def _picture(self, state, title, body, top, seconds, dots):
+    def _screen(self):
+        scene, done, drawn = None, {}, 0  # what is on show, its finished pixels by frame number, when it was last sent
+        while not self.closing:
+            self.wake.wait(0.1 if self.menu or self.worn[0] else None)
+            time.sleep(max(0, drawn + 0.05 - time.monotonic()))  # faces arrive faster than the glass can take them
+            self.wake.clear()
+            try:
+                menu, face, rot, dim, worn = self.menu, self.face, self.rot, self.dim, self.worn
+                if menu and time.time() - menu["at"] > IDLE_CLOSE:
+                    self.menu = menu = None
+                if not self.hat or not face:
+                    continue
+                view = (menu["sel"], menu["ask"], self.volume) if menu else None
+                n = self._due(face[0], *worn[:2]) if worn[0] and not menu else 0
+                key = (view or (face, worn[2]), dim, rot)
+                if key != scene:
+                    scene, done = key, {}
+                if n not in done:
+                    done[n] = self._pixels(view, face, rot, dim, worn, n)
+                if done[n] != self.shown:  # the same picture again would only flicker
+                    self.hat.draw_image(0, 0, SCREEN[0], SCREEN[1], done[n])
+                    self.shown, drawn = done[n], time.monotonic()
+            except Exception as e:  # neither a broken sprite sheet nor the screen's wire must take the thread down
+                print("screen:", repr(e), flush=True)
+                self.shown = None  # the glass may hold half a picture
+                time.sleep(0.5)
+                self.wake.set()  # try again
+
+    def _pixels(self, view, face, rot, dim, worn, n):
+        picture = self._menu_picture(*view, dim, rot) if view else self._picture(*face, rot, worn, n)
+        if DIM[dim] < 1:
+            from PIL import ImageEnhance
+            picture = ImageEnhance.Brightness(picture).enhance(DIM[dim])
+        return rgb565(picture.rotate(90 * rot, expand=True))
+
+    def _picture(self, state, title, body, top, seconds, dots, rot, worn, n):
         from PIL import Image, ImageDraw, ImageFont
-        w, h = self._size()
+        w, h = self._size(rot)
         wide = w > h
         im = Image.new("RGB", (w, h), TINT.get(state, TINT["idle"]))
         d = ImageDraw.Draw(im)
-        bold = lambda n: ImageFont.truetype(FONTS.format("-Bold"), n)
+        bold = lambda size: ImageFont.truetype(FONTS.format("-Bold"), size)
         big, small = bold(20 if wide else 24), ImageFont.truetype(FONTS.format(""), 14 if wide else 16)
         d.text((w // 2, 8), top, font=small, fill=(200, 200, 200), anchor="mt")
-        sprite = None
-        if self.sheet:
-            anim, ms = ANIM.get(state, ANIM["idle"])
-            frames = self._frames(anim)
-            if state == "speak":  # the mouth follows the sound being played
-                self.mouth = self.mouth if time.time() - getattr(self, "mouth_at", 0) < 0.3 else 0
-                n = self.mouth
-            else:
-                n = int(time.time() * 1000 / (ms * self.pace / 100)) % len(frames)
-            sprite = frames[n]
+        sheet, _, look = worn
+        sprite = self._frames(sheet, look, ANIM.get(state, ANIM["idle"])[0])[n] if sheet else None
         # where the text goes: under the mascot (tall screen) or in a column beside it (wide screen)
         if wide:
             cx, cw, y = 219, 108, 70
