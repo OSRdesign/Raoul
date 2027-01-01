@@ -70,7 +70,7 @@ class LocalLink:
         self.hat = self._open_hat()
         self.face, self.shown = None, None  # the latest face asked for, and the picture on the glass
         self.sheet, self.pace, self.look = None, 100, "0"  # the mascot.bin worn, its speed (%), its id for the hub
-        self.rows, self.row = {}, None  # animation row -> frames; the row on show
+        self.rows = {}  # the animation on show: {key: (look, row), frames: its 8 frames}
         self.mouth, self.coming = 0, None  # how open the mouth is (0..7) while speaking; a look on its way
         if MASCOT:
             self.sheet = open(MASCOT[0], "rb").read()
@@ -200,16 +200,17 @@ class LocalLink:
             if magic != b"RCH1" or zlib.crc32(body[16:]) != crc:
                 return
             self.sheet, self.pace, self.look = body[16:], pace, f"{crc:08x}"
-        self.rows, self.row = {}, None
+        self.rows = {}
+        print("look worn:", self.look, flush=True)
         self._send("H", f"raoul 3 played=0 junk=0 up={int(time.time() - self.t0)} reset=0 board=whisplay "
                         f"char={self.look} sd=0 sdl=0".encode())
         self.wake.set()
 
     def _frames(self, anim):
-        if anim not in self.rows:
-            self.rows.clear()  # one animation in memory at a time
-            self.rows[anim] = sprites(self.sheet, anim)
-        return self.rows[anim]
+        sheet, look = self.sheet, self.look  # a new look can arrive while these are being decoded
+        if self.rows.get("key") != (look, anim):  # one animation in memory at a time
+            self.rows = {"key": (look, anim), "frames": sprites(sheet, anim)}
+        return self.rows["frames"]
 
     def _screen(self):
         while not self.closing:
@@ -219,8 +220,9 @@ class LocalLink:
                 try:
                     pixels = rgb565(self._picture(*self.face))
                 except Exception as e:  # a broken sprite sheet must not take the screen down
-                    print("screen:", e, flush=True)
-                    self.sheet = None
+                    print("screen:", repr(e), flush=True)
+                    time.sleep(0.5)
+                    self.wake.set()  # try again: the cause is usually a look that changed mid-draw
                     continue
                 if pixels != self.shown:  # the same picture again would only flicker
                     self.hat.draw_image(0, 0, SCREEN[0], SCREEN[1], pixels)
