@@ -251,8 +251,10 @@ class LocalLink:
         self._save()
 
     def _set_volume(self):
+        # the HAT's speaker control is silent or barely audible below ~45: 10% is the quietest that is heard, 0% is off
+        mixer = 0 if self.volume == 0 else round(45 + 0.55 * self.volume)
         try:
-            subprocess.run(["amixer", "-q", "-c", "whisplaysound", "cset", "name=speaker", str(self.volume)],
+            subprocess.run(["amixer", "-q", "-c", "whisplaysound", "cset", "name=speaker", str(mixer)],
                            stderr=subprocess.DEVNULL)
         except OSError as e:  # no ALSA tools: the hub still works
             print("volume:", e, flush=True)
