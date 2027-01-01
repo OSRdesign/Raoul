@@ -43,7 +43,8 @@ def rgb565(image):
 
 PREFS = os.path.expanduser(os.environ.get("RAOUL_PI_PREFS", "~/raoul-pi/menu.json"))
 DIM = (0.35, 0.65, 1.0)  # what "Screen" steps through: the picture is darkened, the backlight stays steadily on
-ITEMS = ("Volume", "Screen", "Turn off Pi", "Close")
+ITEMS = ("Volume", "Screen", "Rotate", "Turn off Pi", "Close")
+DOT = {"a": (255, 200, 60), "b": (90, 170, 255), "g": (90, 220, 120)}  # a session asking, busy, idle; a capital is the active one
 MENU_AFTER, PICK_AFTER, IDLE_CLOSE = 4.0, 1.0, 10.0  # hold to open, hold to pick, seconds of no press before it closes
 
 
@@ -78,10 +79,10 @@ class LocalLink:
         self.face, self.shown = None, None  # the latest face asked for, and the picture on the glass
         self.sheet, self.pace, self.look = None, 100, "0"  # the mascot.bin worn, its speed (%), its id for the hub
         self.menu, self.press = None, None  # the menu on screen: {"sel", "ask", "at"}; the button press going on
-        self.volume, self.dim = 70, 2  # percent, index into DIM
+        self.volume, self.dim, self.flip = 70, 2, False  # percent, index into DIM, upside down
         try:
             prefs = json.load(open(PREFS))
-            self.volume, self.dim = int(prefs["volume"]) % 101, int(prefs["dim"]) % len(DIM)
+            self.volume, self.dim, self.flip = int(prefs["volume"]) % 101, int(prefs["dim"]) % len(DIM), bool(prefs.get("flip"))
         except (OSError, ValueError, KeyError):
             pass
         self._set_volume()
@@ -235,6 +236,8 @@ class LocalLink:
             self._set_volume()
         elif item == "Screen":
             self.dim = (self.dim + 1) % len(DIM)
+        elif item == "Rotate":
+            self.flip = not self.flip
         elif item == "Turn off Pi":
             if not m["ask"]:
                 m["ask"] = True
@@ -247,12 +250,15 @@ class LocalLink:
         self._save()
 
     def _set_volume(self):
-        subprocess.run(["amixer", "-q", "-c", "whisplaysound", "cset", "name=speaker", str(self.volume)],
-                       stderr=subprocess.DEVNULL)
+        try:
+            subprocess.run(["amixer", "-q", "-c", "whisplaysound", "cset", "name=speaker", str(self.volume)],
+                           stderr=subprocess.DEVNULL)
+        except OSError as e:  # no ALSA tools: the hub still works
+            print("volume:", e, flush=True)
 
     def _save(self):
         try:
-            json.dump({"volume": self.volume, "dim": self.dim}, open(PREFS, "w"))
+            json.dump({"volume": self.volume, "dim": self.dim, "flip": self.flip}, open(PREFS, "w"))
         except OSError as e:
             print("menu: not saved:", e, flush=True)
 
@@ -263,9 +269,9 @@ class LocalLink:
         d = ImageDraw.Draw(im)
         big, small = ImageFont.truetype(FONTS.format("-Bold"), 24), ImageFont.truetype(FONTS.format(""), 15)
         d.text((SCREEN[0] // 2, 30), "Menu", font=big, fill=(255, 255, 255), anchor="mm")
-        values = (f"{self.volume}%", f"{DIM[self.dim]:.0%}", "", "")
+        values = (f"{self.volume}%", f"{DIM[self.dim]:.0%}", "180" if self.flip else "0", "", "")
         for i, (name, value) in enumerate(zip(ITEMS, values)):
-            y = 90 + 40 * i
+            y = 80 + 36 * i
             if i == m["sel"]:
                 d.rounded_rectangle((10, y - 17, SCREEN[0] - 10, y + 17), 8, fill=(40, 80, 140))
             d.text((22, y), name, font=big, fill=(255, 255, 255), anchor="lm")
@@ -315,7 +321,7 @@ class LocalLink:
                     if DIM[self.dim] < 1:
                         from PIL import ImageEnhance
                         picture = ImageEnhance.Brightness(picture).enhance(DIM[self.dim])
-                    pixels = rgb565(picture)
+                    pixels = rgb565(picture.rotate(180) if self.flip else picture)
                 except Exception as e:  # a broken sprite sheet must not take the screen down
                     print("screen:", repr(e), flush=True)
                     time.sleep(0.5)
@@ -349,5 +355,9 @@ class LocalLink:
         d.text((mid, y), title, font=big, fill=(255, 255, 255), anchor="mm")
         for k, line in enumerate(body.split("\n")[:2]):
             d.text((mid, y + 30 + 20 * k), line, font=small, fill=(230, 230, 230), anchor="mm")
-        d.text((mid, 266), dots, font=small, fill=(180, 180, 180), anchor="mm")
+        x = mid - 9 * (len(dots) - 1)
+        for k, ch in enumerate(dots):
+            r = 7 if ch.isupper() else 4
+            d.ellipse((x + 18 * k - r, 266 - r, x + 18 * k + r, 266 + r), fill=DOT.get(ch.lower(), (180, 180, 180)),
+                      outline=(255, 255, 255) if ch.isupper() else None, width=2)
         return im
