@@ -89,6 +89,7 @@ class LocalLink:
             pass
         self._set_volume()
         self.rows = {}  # the animation on show: {key: (look, row), frames: its 8 frames}; only the screen thread writes it
+        self.peak = 0.0
         self.mouth, self.mouth_at = 0, 0  # how open the mouth is (0..7) while speaking, and since when
         self.coming = None  # a look on its way
         self.wake = threading.Event()
@@ -170,7 +171,9 @@ class LocalLink:
     def _play(self, pcm):
         import numpy as np
         x = np.frombuffer(pcm[:len(pcm) // 2 * 2], np.int16)
-        self.mouth = min(7, int(np.sqrt(np.mean(x.astype(np.float32) ** 2)) / 700)) if len(x) else 0
+        loud = float(np.sqrt(np.mean(x.astype(np.float32) ** 2))) if len(x) else 0.0
+        self.peak = max(loud, self.peak * 0.97)  # against the loudest lately: the hub's volume setting must not shut the mouth
+        self.mouth = min(7, int(8 * loud / self.peak)) if self.peak > 100 else 0
         self.mouth_at = time.time()
         with self.lock:
             if self.player is None or self.player.poll() is not None:
@@ -203,6 +206,8 @@ class LocalLink:
             return None
 
     def _draw(self, *face):
+        if face[0].startswith("card_"):  # the hub shows a card over the face while it speaks, and this screen has no cards
+            face = ("speak",) + face[1:]
         self.face = face  # the screen thread draws the newest one: faces arrive faster than the glass can take them
         self.wake.set()
 
