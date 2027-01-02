@@ -70,6 +70,16 @@ The 2.8" Freenove board becomes a small phone-like device for Claude Code and th
 
 What you need and what has not been tried: [docs/FNK0104B.md](docs/FNK0104B.md).
 
+## Raspberry Pi Zero 2 W (PiSugar Whisplay HAT)
+
+![Raoul on the Whisplay screen](docs/img/pi.png)
+
+<sub>Drawn by the board's own code with the Pi's font (`python pi/make_renders.py`); not photos.</sub>
+
+A third kind of board, on the `pi` branch: the Pi is only a microphone, speaker, 240x280 screen, LED and button. The hub and the
+brain run on a server that dials the Pi over Wi-Fi, so the Pi itself needs about 47 MB. Hold the button for 4 seconds for a menu
+(volume, screen brightness, rotation 0/90/180/270, turn off). All six characters work. No camera. Set-up: [pi/README.md](pi/README.md).
+
 ## Quick start
 
 | You need | |
