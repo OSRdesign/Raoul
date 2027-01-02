@@ -20,13 +20,15 @@ thin-board cleanup, at commit 0ad9f17.
 3. `python3 -m venv --system-site-packages ~/raoul-pi/.venv`, then `~/raoul-pi/.venv/bin/pip install cryptography`.
 4. Copy `hub/piboard.py`, `hub/wifilink.py`, `hub/softboard.py` and `firmware/assets/mascot.bin` to `~/raoul-pi/hub`.
 5. A pairing token: `(umask 077; python3 -c "import os;print(os.urandom(32).hex())" > ~/raoul-pi/board.token)`.
-6. `mkdir -p ~/.config/systemd/user`, copy `pi/raoul-pi-board.service` there, then `systemctl --user enable --now raoul-pi-board`
+6. Lighter microphone: `echo 'defaults.pcm.rate_converter "speexrate_medium"' > ~/.asoundrc` (the Whisplay default, `speexrate_best`, keeps `arecord` at about 27% of a core; this one about 6%, with recognition as good; remove the file to undo).
+7. `mkdir -p ~/.config/systemd/user`, copy `pi/raoul-pi-board.service` there, then `systemctl --user enable --now raoul-pi-board`
    and `sudo loginctl enable-linger $USER` (it then starts at boot, without a login).
 
 ## The server and daily use
 - Server: a `wifi-pi.json` (`{"token": "<the same token>", "ip": "<the Pi's address>"}`, mode 600) and a hub started with
   `RAOUL_LINK=wifi RAOUL_WIFI_FILE=wifi-pi.json RAOUL_PORT=<a free port>`; the brain runs beside it with the same port
   and `RAOUL_CAMERA=0` (the Pi has no camera). `RAOUL_WIFI_FILE` is looked up in the server's `hub/` folder, not the current one.
+- Set `RAOUL_PAUSE=0.8` on this hub (seconds of silence that end a sentence; the default 1.2 feels slow here).
 - Give this hub its own copy of the `hub/` folder: `settings.json` and `timers.json` depend on `RAOUL_BOARD` only, not on
   the port, so two hubs in one folder would share them.
 - Hold the button for 4 seconds to open the menu: Volume, Screen, Rotate, Turn off Pi (hold again to confirm), Close.
