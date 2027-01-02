@@ -154,10 +154,7 @@ class Board:
         return {k: int(v) for k, v in (p.split(":") for p in listed.split(",") if ":" in p)}
 
     def _open(self):
-        only = os.environ.get("RAOUL_LINK")  # "usb", "wifi" or "local" (the Pi's own mic, speaker and screen)
-        if only == "local":
-            from softboard import LocalLink
-            return LocalLink()
+        only = os.environ.get("RAOUL_LINK")  # "usb" or "wifi"
         port = usb_port() if only != "wifi" else None
         if port and time.time() >= self.skip_usb:
             return UsbLink(port)
